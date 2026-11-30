@@ -30,8 +30,9 @@ What is still open in the Mercenaries port, in plain language.
       facades and OUT4's cockpit and DropShip are lit in DOS and dark in the port: both missions have their sun at
       +x (LITE x +100000); flipping its sign lights them but also the mech's back, which DOS keeps dark, so the vertex
       normal transform (MW2.EXE 0x4f79f, vertex +0x20..+0x28) still needs tracing.
-  - **Office tower window bands** (Instant Action) still shimmer on one side of the building for a tester; not yet
-    reproduced here (the tower renders unlit in the test captures).
+  - **Office tower window bands** (issue [#22](https://github.com/BatMahn/Mercs-Port/issues/22)). The renderer now
+    measures the authored window corners against the wall instead of treating the two planes as parallel. The
+    positive-Z face passes the DOS Vulkan regression at 90–650 m. Confirmation on the reporter's setup is pending.
   - **Satellite map (F3):** the compass strip sits about 2 px off DOS's at the same bearing.
   - **REC1/REC2's external camera**, perched on the rocks: DOS shows dark, shaded rock faces beside the camera where the
     port shows the lit face nearest it. The rest of the view lines up, so the camera is in the same place. Neither the

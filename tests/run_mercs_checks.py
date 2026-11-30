@@ -148,7 +148,7 @@ def main():
             timeout=600)
         for name in ("cockpit_depth", "palette_render", "world_render", "world_lod",
                      "ground_render", "texture_filter", "ortho", "map", "map_render", "hud_controls"):
-            run("test_mercs_" + name)
+            run("test_mercs_" + name, *([archive] if name == "world_render" else []))
         run("test_mercs_resources", archive)
         run("test_mercs_texture_clocks", archive, glide_archive, titanium_archive)
         run("test_mercs_palette_cards")

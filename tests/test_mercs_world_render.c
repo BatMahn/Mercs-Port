@@ -2,7 +2,8 @@
 /* Actual GPU regression for Mercs accelerated world fog.
  *
  * The references below are hand-computed meshes already clipped at z=60 cm.
- * No clipping code is copied from the renderer, and no game assets are used.
+ * No clipping code is copied from the renderer. The optional archive also
+ * exercises the original office tower windows.
  * Rendering the original triangle must match rendering that reference: the
  * original engine clips first, then evaluates fog on the resulting vertices.
  * Evaluating fog before hardware clipping gives different colours, especially
@@ -16,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "glr.h"
+#include "prj.h"
+#include <math.h>
 
 enum { MAX_W = 256, MAX_H = 192 };
 
@@ -284,7 +287,112 @@ static void height_goldens(glr *renderer, glr_view *view, int *passed, int *fail
     *view = saved;
 }
 
-int main(void)
+static int window_pixel(const unsigned char *pixels, int pixel)
+{
+    const unsigned char *c = pixels + pixel * 4;
+    return c[0] > 200 && c[1] < 20 && c[2] < 20;
+}
+
+static void office_tower_windows(glr *renderer, const char *archive, int *passed, int *failed)
+{
+    enum { WIDTH = 1080, HEIGHT = 720, FIRST_WINDOW = 20, WINDOWS = 6, WALL = 1 };
+    static unsigned char alone[WIDTH * HEIGHT * 4], wall[WIDTH * HEIGHT * 4], pal[256][3];
+    static const struct { float yaw, distance; } views[] = {
+        {180, 9000}, {130, 14000}, {180, 30000}, {160, 65000}, {200, 65000}
+    };
+    static uint32_t texels[4] = {0xff000040, 0xff000040, 0xff000040, 0xff000040};
+    texture glass = {0};
+    texture *textures[GLR_SLOTS] = {0};
+    prj_record record = {0};
+    mech3d_part part = {0};
+    mech3d model = {0};
+    wtb_model tower = {0};
+    wtb_object face;
+    wtb_poly polys[WINDOWS + 1];
+    glr_view camera;
+    char error[256] = {0};
+    prj_archive *a = prj_open(archive, error, sizeof error);
+
+    if (!a || prj_read_named(a, "POLY", "S_1SMTWR", &record) != PRJ_OK ||
+        wtb_parse(record.data, record.size, &tower) || tower.object_count != 1 ||
+        tower.objects[0].poly_count <= FIRST_WINDOW + WINDOWS - 1) {
+        fprintf(stderr, "Cannot load the office tower from %s %s\n", archive, error);
+        (*failed)++;
+        goto done;
+    }
+
+    for (int i = 0; i < 16; i++) {
+        pal[0xe0 + i][0] = 225;
+        pal[0x40 + i][1] = 180;
+    }
+    glass.w = glass.h = 2;
+    glass.rgba = texels;
+    textures[13] = &glass;
+    glr_set_titanium(renderer, NULL, NULL);
+    glr_set_dos(renderer, pal, NULL);
+    glr_set_environment(renderer, &glass, NULL, 1, 1);
+    glr_default_view(&camera);
+    camera.free_cam = 1;
+    camera.vfov = 72;
+    camera.dos_amb = 64;
+    camera.eye[1] = 3000;
+    camera.look_pitch = 8;
+
+    face = tower.objects[0];
+    part.model = tower;
+    part.model.objects = &face;
+    part.objtype = 0x200;
+    part.has_rot = 1;
+    part.rot[0] = part.rot[4] = part.rot[8] = 1;
+    model.parts = &part;
+    model.part_count = 1;
+
+    polys[0] = face.polys[WALL];
+    memcpy(polys + 1, face.polys + FIRST_WINDOW, WINDOWS * sizeof *polys);
+    for (size_t i = 0; i < sizeof views / sizeof views[0]; i++) {
+        float angle = views[i].yaw * 0.01745329252f;
+        int visible = 0, missing = 0;
+        camera.look_yaw = views[i].yaw;
+        camera.eye[0] = -1500 - sinf(angle) * views[i].distance;
+        camera.eye[2] = 6900 - cosf(angle) * views[i].distance;
+
+        /* The same six authored windows are the reference. The glass wall
+         * must not cover their interiors where they sit 1–2 cm in front. */
+        face.polys = polys + 1;
+        face.poly_count = WINDOWS;
+        if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
+        gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+        gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, alone);
+
+        face.polys = polys;
+        face.poly_count = WINDOWS + 1;
+        if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
+        gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+        gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, wall);
+
+        for (int y = 2; y < HEIGHT - 2; y++) for (int x = 2; x < WIDTH - 2; x++) {
+            int p = y * WIDTH + x;
+            /* Allow the DOS span walk to snap edges differently after the
+             * small physical lift. An interior hole is a depth failure. */
+            if (!window_pixel(alone, p) || !window_pixel(alone, p - 2) ||
+                !window_pixel(alone, p + 2) || !window_pixel(alone, p - 2 * WIDTH) ||
+                !window_pixel(alone, p + 2 * WIDTH)) continue;
+            visible++;
+            if (!window_pixel(wall, p)) missing++;
+        }
+        if (!gpu_test_ok() || visible < 1000 || missing) {
+            fprintf(stderr, "Office tower at %.0f m, yaw %.0f lost %d of %d window pixels\n",
+                    (double)views[i].distance / 100.0, (double)views[i].yaw, missing, visible);
+            (*failed)++;
+        } else (*passed)++;
+    }
+done:
+    wtb_free(&tower);
+    prj_record_free(&record);
+    if (a) prj_close(a);
+}
+
+int main(int argc, char **argv)
 {
     static const int dimensions[2][2] = {{128,128}, {256,192}};
     SDL_Window *window;
@@ -340,6 +448,7 @@ int main(void)
     fog_goldens(renderer, &view, &passed, &failed);
     translated_clip(renderer, &view, &passed, &failed);
     height_goldens(renderer, &view, &passed, &failed);
+    if (argc > 1) office_tower_windows(renderer, argv[1], &passed, &failed);
     printf("Mercs world renderer: %d passed, %d failed\n", passed, failed);
     glr_destroy(renderer);
     rb_quit();

@@ -462,22 +462,32 @@ static float *coplanar_lifts(const wtb_object *o)
     if (!out) { free(pl); free(bb); return NULL; }
     for (i = 0; i < n; i++) {
         const float *P = pl + i * 4, *B = bb + i * 6;
+        const wtb_poly *overlay = &o->polys[i];
         int cover = 0;
         if (P[0] == 0 && P[1] == 0 && P[2] == 0) continue;
         for (j = 0; j < n; j++) {
             const float *Q = pl + j * 4, *C = bb + j * 6;
             int d, inside = 1, wide = 0;
-            if (j == i || o->polys[j].color == o->polys[i].color) continue;
-            if (j > i && Q[3] - P[3] <= 2.0f) continue;   /* on the face: only over the polygons before it */
-            /* on the face, or standing a little proud of it on its seen side (the corners' cross product points
-             * inward, so out is a smaller n.x): S_1SMTWR's window bands are 7 cm off its walls */
-            if (P[0] * Q[0] + P[1] * Q[1] + P[2] * Q[2] < 0.999f || Q[3] - P[3] < -2.0f || Q[3] - P[3] > 60.0f) continue;
+            float gap = 1e30f;
+            if (j == i || o->polys[j].color == overlay->color) continue;
+            if (P[0] * Q[0] + P[1] * Q[1] + P[2] * Q[2] < 0.999f) continue;
             for (d = 0; d < 3 && inside; d++) {
                 float lo = B[d] > C[d] ? B[d] : C[d], hi = B[3 + d] < C[3 + d] ? B[3 + d] : C[3 + d];
                 if (hi < lo - 61.0f) inside = 0;
                 else if (hi - lo > 0.5f) wide++;
             }
-            if (inside && wide >= 2) cover++;
+            if (!inside || wide < 2) continue;
+            /* Measure every corner against the wall's plane. Subtracting
+             * plane constants assumes identical normals and can misclassify
+             * the office tower's window strips, tilted by 1 cm over a story. */
+            for (d = 0; d < overlay->n; d++) {
+                const wtb_vertex *v = &o->verts[overlay->idx[d]];
+                float distance = Q[3] - (Q[0] * (float)v->x + Q[1] * (float)v->y + Q[2] * (float)v->z);
+                if (distance < -2.0f || distance > 60.0f) break;
+                if (distance < gap) gap = distance;
+            }
+            /* Where faces nearly touch, preserve their authored order. */
+            if (d == overlay->n && (j < i || gap > 2.0f)) cover++;
         }
         if (cover) { out[i * 3] = -P[0] * 4.0f * (float)cover; out[i * 3 + 1] = -P[1] * 4.0f * (float)cover; out[i * 3 + 2] = -P[2] * 4.0f * (float)cover; any = 1; }   /* (the corners' cross product points into the model: the face is seen from the other side, 0x4d3c9) */
     }

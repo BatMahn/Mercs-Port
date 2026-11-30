@@ -360,7 +360,7 @@ test_mercs_cockpit_depth: tests/test_mercs_cockpit_depth.c src/glr.c src/mercsgr
 test_mercs_palette_render: tests/test_mercs_palette_render.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
 
-test_mercs_world_render: tests/test_mercs_world_render.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
+test_mercs_world_render: tests/test_mercs_world_render.c src/glr.c src/mercsground.c src/prj.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
 
 test_mercs_world_lod: tests/test_mercs_world_lod.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
