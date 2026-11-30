@@ -302,7 +302,7 @@ static void settings_geometry_check(shell *s)
     int previous = s->cfg->videos;
     settings(s); assert(s->page == PAGE_SETTINGS && s->settings_return == PAGE_REGISTER);
     frame(s, "interaction-video-settings-wide");
-    mouse_click(s, 440, 225);
+    mouse_click(s, 440, 195);
     assert(s->cfg->videos == (previous + 1) % PORTCFG_VID_COUNT);
     assert(!portcfg_load(NULL, &saved) && saved.videos == s->cfg->videos);
     mouse_click(s, 510, 451);
@@ -491,6 +491,16 @@ static void reveal_checks(shell *s)
     assert(bet >= 0); s->accepted = s->selected = bet;
     set_page(s, PAGE_BRIEFING); assert(!s->reveal_rows && !s->brief_tab);
     finish_reveal(s, "briefing");
+    draw(s);
+    send_event(s, authored_button(s, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_BUTTON_LEFT, 185, 442));
+    assert(s->press_held && !s->brief_tab);
+    SDL_Event focus;
+    SDL_zero(focus);
+    focus.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    focus.window.windowID = SDL_GetWindowID(s->window);
+    send_event(s, focus);
+    send_event(s, authored_button(s, SDL_EVENT_MOUSE_BUTTON_UP, SDL_BUTTON_LEFT, 185, 442));
+    assert(!s->press_held && !s->brief_tab);
     mouse_click(s, 185, 442); assert(s->brief_tab && !s->reveal_rows && s->reveal_active);
     finish_reveal(s, "briefing-tab");
     frame(s, "interaction-briefing-tab-revealed");

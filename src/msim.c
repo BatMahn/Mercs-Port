@@ -2398,6 +2398,21 @@ void msim_step(msim *s, int32_t dt_ms)
         v.skill = ac->ai_skill;
         v.twist_limit = s->twist_limit ? s->twist_limit[i] : 90.0f;
         v.self_x = (float)ac->mech.origin[0]; v.self_z = (float)ac->mech.origin[2];
+        v.flank_slots = s->flank_slots;
+        /* The attacker reaction (0x10012520) runs before target selection.
+         * A player projectile records its victim on impact (0x10014110).
+         * Selecting a unit and holding fire does not mark it as attacked. */
+        if (s->ai_focus && s->ai_who && !(s->cmd && s->cmd[i]) && !(in_star ? cur >= 0 && s->logic.tables[ac->table].nodes[cur].lock == 2 : (m->lock_bits & 1))) {
+            int self_al = ac->friendly ? 0 : ac->alliance, att = -2, q3;
+            if (self_al != 0 && s->player_victim == i && !s->player_unit.destroyed) att = -1;
+            for (q3 = 0; q3 < s->actor_count && att == -2; q3++) {
+                int al = s->actors[q3].friendly ? 0 : s->actors[q3].alliance;
+                if (q3 != i && s->armed[q3] && !s->units[q3].destroyed && s->ai_who[q3] == i && al != self_al) att = q3;
+            }
+            if (att != -2 && s->ai_focus[i] != att) { s->ai_focus[i] = att; m->prev_state = m->state; m->state = AI_TARGET; m->target = 1; ai_wake(s, i); }
+        }
+        if (s->ai_focus && s->ai_focus[i] >= 0 && (!s->armed[s->ai_focus[i]] || s->units[s->ai_focus[i]].destroyed)) s->ai_focus[i] = -2;
+        if (s->ai_focus && s->ai_focus[i] == -1 && s->player_unit.destroyed) s->ai_focus[i] = -2;
         {
             float ex = 0, ez = 0, ey = 0, ef = 0, eh = 0;
             int who = -1;
@@ -2407,23 +2422,6 @@ void msim_step(msim *s, int32_t dt_ms)
             m->targets_player = v.enemy_is_player;
             v.enemy_x = ex; v.enemy_z = ez; v.enemy_heading = ef; v.enemy_height = ey - s->units[i].ground;   /* against my own height above my ground */
         }
-        v.flank_slots = s->flank_slots;
-        /* the attacker reaction (0x10012520, at the start of every rule pass unless lock bit 1): a live unit of another
-         * alliance attacking this one (state 3 with this one as its target - the player only while firing at an
-         * alliance-1 target, 0x10011c50 -> 0x10014110) makes this one target it */
-        if (s->ai_focus && s->ai_who && !(s->cmd && s->cmd[i]) && !(in_star ? cur >= 0 && s->logic.tables[ac->table].nodes[cur].lock == 2 : (m->lock_bits & 1))) {
-            int self_al = ac->friendly ? 0 : ac->alliance, att = -2, q3;
-            int pt = s->player_target;
-            if (s->player_attacks && pt == i && self_al == 1 && !s->player_unit.destroyed) att = -1;
-            if (self_al == 2 && s->player_victim == i && !s->player_unit.destroyed) att = -1;   /* a neutral the player hit */
-            for (q3 = 0; q3 < s->actor_count && att == -2; q3++) {
-                int al = s->actors[q3].friendly ? 0 : s->actors[q3].alliance;
-                if (q3 != i && s->armed[q3] && !s->units[q3].destroyed && s->ai_who[q3] == i && al != self_al) att = q3;
-            }
-            if (att != -2 && s->ai_focus[i] != att) { s->ai_focus[i] = att; m->prev_state = m->state; m->state = AI_TARGET; m->target = 1; ai_wake(s, i); }
-        }
-        if (s->ai_focus && s->ai_focus[i] >= 0 && (!s->armed[s->ai_focus[i]] || s->units[s->ai_focus[i]].destroyed)) s->ai_focus[i] = -2;
-        if (s->ai_focus && s->ai_focus[i] == -1 && s->player_unit.destroyed) s->ai_focus[i] = -2;
         if (s->provoked && s->provoked[i] > 0) {   /* MW2_PROVOKE=1 only (a port option, off by default) */
             ai_mind *pm = &s->minds[i];
             v.provoked = 1; s->provoked[i] -= dt;
@@ -3255,6 +3253,13 @@ static float aim_range_step(msim *s, msim_aim *a, int hit, float dist)
 static int shot_objects(msim *s, const float o[3], const float dv[3], float *tb, int *part);
 static int shot_terrain(msim *s, const float o[3], const float dv[3], float *tb, int *part);
 static int shot_thing(const msim *s, int part);
+/* Turret and DropShip models can have collision pieces far from the unit
+ * origin. They need the posed piece tests even when the origin is off-ray. */
+static int has_offset_hull(const world_actor *actor)
+{
+    return actor->unit_class == 3 || actor->unit_class == 8;
+}
+
 /* the aim ray (0x10044950 -> 0x100103e0): 150000 cm from the eye along dir, the nearest thing it enters - a mech's
  * pieces (the shots' own test, their type 6 spheres, in 1 m legs within the mech's bounding sphere; the shooter's own skipped), a world
  * object, the ground. Returns 1 with the distance when that is a unit (mechs, or a thing's object: class 0x200), 0 when
@@ -3275,6 +3280,15 @@ static int aim_ray(msim *s, int self, const float from[3], const float dir[3], f
         } else {
             if (!s->armed[q] || s->units[q].destroyed) continue;
             mq = (mech3d *)msim_unit_hull(s, q);
+            if (has_offset_hull(&s->actors[q])) {
+                float dv[3] = {dir[0] * best, dir[1] * best, dir[2] * best}, fraction;
+                int group;
+                if (mech3d_hull_hit(mq, from, dv, mech3d_fly_mask(s->units[q].loc_gone), &fraction, &group) &&
+                    fraction < 1.0f) {
+                    best *= fraction; hit = 1; hitq = q;
+                }
+                continue;
+            }
             c[0] = (float)mq->origin[0] - from[0];
             c[1] = s->units[q].y + (s->centre_h ? s->centre_h[q] : s->height[q] * 0.5f) - from[1];
             c[2] = (float)mq->origin[2] - from[2];
@@ -3696,15 +3710,17 @@ static void shot_units_part(msim *s, int owner, const float o[3], const float dv
         if (i == owner) continue;
         if (i == -1) { if (!s->pl_mech_ok || s->player_unit.destroyed) continue; m = player_hull(s); }
         else { if (!s->armed[i] || s->units[i].body_detached) continue; m = msim_unit_hull(s, i); }
-        cx = (float)m->origin[0]; cz = (float)m->origin[2];
-        /* coarse: horizontal distance from the segment to the unit < 20 m */
-        ex = dv[0]; ez = dv[2]; lx = cx - o[0]; lz = cz - o[2];
-        len2 = ex * ex + ez * ez;
-        u = len2 > 0 ? (lx * ex + lz * ez) / len2 : 0;
-        if (u < 0) u = 0;
-        if (u > 1) u = 1;
-        px = o[0] + ex * u - cx; pz = o[2] + ez * u - cz;
-        if (px * px + pz * pz > 2000.0f * 2000.0f) continue;
+        if (i < 0 || !has_offset_hull(&s->actors[i])) {
+            cx = (float)m->origin[0]; cz = (float)m->origin[2];
+            /* coarse: horizontal distance from the segment to the unit < 20 m */
+            ex = dv[0]; ez = dv[2]; lx = cx - o[0]; lz = cz - o[2];
+            len2 = ex * ex + ez * ez;
+            u = len2 > 0 ? (lx * ex + lz * ez) / len2 : 0;
+            if (u < 0) u = 0;
+            if (u > 1) u = 1;
+            px = o[0] + ex * u - cx; pz = o[2] + ez * u - cz;
+            if (px * px + pz * pz > 2000.0f * 2000.0f) continue;
+        }
         /* engine 0x100103e0: the pieces' spheres (type 6, no test of their own), the nearest entry; the piece's
          * location (+0x16) takes the damage */
         if (mech3d_hull_hit_part((mech3d *)m, o, dv, mech3d_fly_mask(i < 0 ? s->player_unit.loc_gone : s->units[i].loc_gone), &t, &g, &part) && t < *tbest) {

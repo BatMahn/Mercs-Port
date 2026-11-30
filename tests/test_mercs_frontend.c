@@ -141,6 +141,70 @@ static void assert_pending_read_retry(shell *s, const char *token, const char *f
     }
     assert(!rename(retained, path));
 }
+static void block_autosave(shell *s, int block)
+{
+    char ref[PORTCFG_PATH * 2], retained[PORTCFG_PATH * 2];
+    snprintf(ref, sizeof ref, "%s/AUTOSAVE.REF", s->save_dir);
+    snprintf(retained, sizeof retained, "%s/AUTOSAVE.TEST", s->save_dir);
+    if (block) {
+        assert(!rename(ref, retained));
+#ifdef _WIN32
+        assert(!_mkdir(ref));
+#else
+        assert(!mkdir(ref, 0700));
+#endif
+    } else {
+#ifdef _WIN32
+        assert(!_rmdir(ref));
+#else
+        assert(!rmdir(ref));
+#endif
+        assert(!rename(retained, ref));
+    }
+}
+
+static void assert_failed_career_change_preserves_salvage(shell *s)
+{
+    mercs_salvage_wreck wreck = {0};
+    strcpy(wreck.name, "CMD00");
+    strcpy(wreck.title, "COMMANDO");
+    assert(!mercs_salvage_encode(&wreck, 1, s->salvage.raw, sizeof s->salvage.raw, &s->salvage.size));
+    assert(!decode_salvage(&s->salvage));
+    assert(!store_write(s, -1, &s->campaign, &s->career));
+    load_slot(s, -1, 1);
+    frontend_ok(s);
+    assert(s->salvage.count == 1 && !strcmp(s->salvage.wrecks[0].title, wreck.title));
+    block_autosave(s, 1);
+    load_slot(s, 0, 0);
+    assert(s->status[0] && s->campaign.phase == MERCS_CAMPAIGN_DEBRIEF);
+    assert(s->salvage.count == 1 && !strcmp(s->salvage.wrecks[0].title, wreck.title));
+    continue_debrief(s);
+    assert(s->status[0] && s->campaign.phase == MERCS_CAMPAIGN_DEBRIEF);
+    assert(s->salvage.count == 1 && !strcmp(s->salvage.wrecks[0].title, wreck.title));
+    block_autosave(s, 0);
+    s->status[0] = 0;
+}
+
+static void assert_failed_load_preserves_generated_mission(shell *s)
+{
+    char scene[16];
+    mercs_campaign_free(&s->campaign);
+    assert(!mercs_campaign_new(s->archive, 1, "RANDOM", "TEST COMPANY", &s->campaign,
+                              &s->career, s->status, sizeof s->status));
+    assert(!mercs_shell_mission_load_seeded(s->archive, "RAN1CAM1", s->career.pilot, 3044, 1,
+                                          &s->career.missions[2], s->status, sizeof s->status));
+    assert(!mercs_campaign_accept(s->archive, &s->campaign, &s->career, 2,
+                                 s->status, sizeof s->status));
+    snprintf(scene, sizeof scene, "%s", s->career.missions[2].scene);
+    assert(prj_is_generated(s->archive, "BWD", scene));
+    block_autosave(s, 1);
+    load_slot(s, 0, 0);
+    assert(s->status[0] && !strcmp(s->campaign.campaign, "RAN1CAM1"));
+    assert(prj_is_generated(s->archive, "BWD", scene));
+    assert(!mercs_shell_scene_player(s->archive, scene, NULL, s->status, sizeof s->status));
+    block_autosave(s, 0);
+}
+
 int main(int argc, char **argv)
 {
     shell *s = calloc(1, sizeof *s);
@@ -206,12 +270,13 @@ int main(int argc, char **argv)
     load_slot(s, -1, 1); frontend_ok(s);
     assert(s->campaign.rng_state == rolled && s->career.funds == 1000000);
     assert(s->campaign.report.balance == paid);
+    assert_failed_career_change_preserves_salvage(s);
     open_save_load(s); s->save_slot = 1;
     click(s, 100, 132, 1); assert(s->save_editing);
     key(s, SDLK_A, SDL_KMOD_CTRL); text_input(s, "BET1 DEBRIEF"); key(s, SDLK_RETURN, 0);
     save_slot(s); frontend_ok(s);
     set_page(s, PAGE_DEBRIEF); continue_debrief(s); frontend_ok(s);
-    assert(s->campaign.phase == MERCS_CAMPAIGN_READY && s->career.funds == paid);
+    assert(s->campaign.phase == MERCS_CAMPAIGN_READY && s->career.funds == paid && !s->salvage.count);
     assert(!strcasecmp(s->campaign.campaign, "BET2CAM1") && s->page == PAGE_BRIEFING);
     continue_debrief(s); assert(s->career.funds == paid); /* no second payment */
     set_page(s, PAGE_COMMAND);
@@ -280,6 +345,7 @@ int main(int argc, char **argv)
     assert(!strcasecmp(s->campaign.campaign, "NOVICE2") && s->career.owned_index == 2);
     assert(mercs_career_instance_id(&s->career.owned[2].current) == identity && s->career.funds == 0);
     frame(s, argv[2], "09-training-next-mission");
+    assert_failed_load_preserves_generated_mission(s);
     mercs_debrief_view_free(&s->debrief_view); mercs_text_free(&s->body);
     mercs_campaign_free(&s->campaign); mercs_art_snapshot_free(s->modal_background);
     free(s->panels); mercs_art_destroy(s->art); mercs_viewport_reset(&s->viewport);

@@ -163,7 +163,7 @@ static void glr_draw_arrays(glr *r, int first, int count)
     if (count <= 0 || ((r->prog == RB_PROG_WORLD || r->prog == RB_PROG_WORLD_DOS) && count > INT_MAX / 2)) return;
     r->D.u_first = first;
     r->F.u_fbh = (float)rb_target_height();
-    rb_program(r->prog);
+    rb_program(r->D.u_horizon ? RB_PROG_WORLD : r->prog);
     rb_uniforms(0, &r->F, sizeof r->F);
     rb_uniforms(1, &r->D, sizeof r->D);
     /* The world shader emits up to two near-clipped triangles per input

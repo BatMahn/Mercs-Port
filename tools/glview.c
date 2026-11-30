@@ -97,11 +97,10 @@ static int        g_cockpit_frame;   /* default: the original representation-4 c
  * negative velocity to 0, adds (frame ticks x 3) << shift (16.16; 182 / 30 ticks a frame) capped at 0x8000, then adds the
  * velocity to the value (capped at 0x10000 = 1); _minus the same downwards (applied after _plus); with neither held the
  * velocity is zeroed. The shift is the control table's +0x18 (0x10256540, copied to the sink's +0x1e by 0x10039140):
- * legs_pan_delta 7, pilot_pan / pilot_tilt 5, zoom_factor 6 (throttle 6, torso_pan 3, torso_tilt 4, eyepoint 4). A
+ * legs_pan_delta 7, zoom_factor 6 (throttle 6, torso_pan 3, torso_tilt 4, eyepoint 4). A
  * "_delta" control's velocity is its value (0x10039140 points +4 at +0x1a): each frame value = 2 x min(value + step,
  * 0.5), and it drops to 0 with the keys up - legs_pan_delta reaches full turn on the 4th frame (0.13 s), so a 0.2 s
- * tap turns ~9 degrees and 0.35 s ~22 (DOSBox: 7-9 / 21). pilot_pan / tilt reach full after ~0.5 s and keep their value
- * (DOS: 0.15 s a few degrees, 0.6 s well round); the zoom 0.12 s 1.00 -> 1.17 (DOS 1.17) */
+ * tap turns ~9 degrees and 0.35 s ~22 (DOSBox: 7-9 / 21). A 0.12 s zoom tap goes from 1.00 to 1.17. */
 typedef struct { float vel, val, acc; int on; } key_ramp_t;
 static void key_ramp(key_ramp_t *r, int plus, int minus, int shift, int delta, float dt)
 {
@@ -133,6 +132,20 @@ static void key_ramp(key_ramp_t *r, int plus, int minus, int shift, int delta, f
         if (!plus && !minus) r->vel = 0;
     }
 }
+/* Integrate the cockpit pan/tilt acceleration between frames. The original
+ * control's shift 5 sets the acceleration, and release resets the velocity. */
+static float cockpit_key_delta(float *velocity, int direction, float dt)
+{
+    const float acceleration = 3.0f * 182.0f * 32.0f * 30.0f / 65536.0f;
+    const float limit = 15.0f;
+    if (!direction) { *velocity = 0.0f; return 0.0f; }
+    const float speed = fmaxf(0.0f, *velocity * direction);
+    const float ramp = fminf(dt, (limit - speed) / acceleration);
+    const float next = fminf(limit, speed + acceleration * ramp);
+    *velocity = direction * next;
+    return direction * (0.5f * (speed + next) * ramp + limit * (dt - ramp));
+}
+
 static int        g_lite_level;   /* the planet's LITE ambient level (<4 letters>PLT1, payload +0x14) */
 static int        g_render_w, g_render_h;   /* MW2PORT.CFG render=: 0 native, else the original's 320x200 / 640x480 / 1024x768 */
 /* the full-width bars: the set's own at the original resolutions; drawing natively between 480 and 768 lines the K
@@ -163,6 +176,7 @@ static FILE *im_open_game_file(const char *rel)
     free(data);
     return f;
 }
+static float      g_eye_pan_velocity, g_eye_tilt_velocity;
 static float      g_eye_pan, g_eye_tilt, g_zoom = 1.0f;   /* pilot_pan / pilot_tilt / zoom_factor (the cockpit view) */
 #define A(name) (g_im_ok && im_action(&g_im, name, k, e.key.mod))
 /* the port's own development keys in a mission (G free camera, [ ] fog density): only with MW2_DEBUG_KEYS=1 - in play
@@ -6598,6 +6612,7 @@ int main(int argc, char **argv)
                         if (g_satmap) { g_satmap = 0; if (g_sfx) sfx_play(g_sfx, MERCS_SOUND_MAP, SFX_V64, 0.0f); }   /* Mercs 0x100086f7: map exit uses MECOMBEP. */
                         g_camode = 0; g_cockpit = 1;
                         g_eye_pan = g_eye_tilt = 0; g_zoom = 1.0f;
+                        g_eye_pan_velocity = g_eye_tilt_velocity = 0.0f;
                     }
                 }
                 else if (g_world && dbg_keys() && k == SDLK_G && !(e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) { g_pilot = !g_pilot; SDL_SetWindowRelativeMouseMode(win, g_pilot ? true : false); }   /* port: free camera (MW2_DEBUG_KEYS=1 only) */
@@ -6932,32 +6947,29 @@ int main(int argc, char **argv)
                         fprintf(stderr,"TORSOLOG %.3f %s snd %d\n",sfx_log_time,active ? "start" : "stop",MERCS_SOUND_TORSO_SERVO);
                     was_active = active;
                 }
-                {   /* analog controls (INPUT.MAP axis blocks): a stick sets the position over the control's range (control
-                     * table 0x10256540: torso_pan -90..90, then the mech's twist limit; torso_tilt -60..60, then the port's
-                     * +-30; pilot_pan -70..70; pilot_tilt -60..60), shaped as the joystick driver does (im_stick_shape);
-                     * the throttle and the torso (stick and mouse) are the sinks above */
-                    int pr = 0;
-                    float a;
-                    a = g_im_ok ? im_axis(&g_im, "pilot_pan", ks, 1, &pr) : 0;
-                    if (pr && g_im_dev.joy) g_eye_pan = a * 70.0f;
-                    a = g_im_ok ? im_axis(&g_im, "pilot_tilt", ks, 1, &pr) : 0;
-                    if (pr && g_im_dev.joy) g_eye_tilt = a * 60.0f;
-                }
-                /* the pilot's view: pan / tilt keys, glances (held: pilot pan -70 / +70, tilt 50 up / 40 down, 0x1002e640), recentre, zoom */
-                if (getenv("MERCS_EYE_PAN")) g_eye_pan = (float)atof(getenv("MERCS_EYE_PAN"));   /* tests */
-                /* the engine's key-driven controls (0x10039ee0): while a _plus / _minus key is held the control's velocity
-                 * grows at a constant acceleration (3 << shift per tick, velocity capped at half scale per tick) and the
-                 * value (-1..1) moves by it; the velocity drops to 0 on release. pilot_pan spans -70..70, pilot_tilt
-                 * -60..60 (control table 0x10256540) and keeps its value after release (DOS capture); shift 5 (key_ramp) */
                 {
-                    static key_ramp_t rp, rt;
-                    int pm = H("pilot_pan_minus"), pp = H("pilot_pan_plus"), tm = H("pilot_tilt_minus"), tp = H("pilot_tilt_plus");
-                    rp.val = g_eye_pan / 70.0f; rt.val = g_eye_tilt / 60.0f;   /* the value may be set elsewhere (glances, resets) */
-                    key_ramp(&rp, pp, pm, 5, 0, dt);
-                    key_ramp(&rt, tp, tm, 5, 0, dt);
-                    g_eye_pan = rp.val * 70.0f; g_eye_tilt = rt.val * 60.0f;
+                    const int reset = H("pilot_pan_reset") || H("pilot_tilt_reset") || g_reset_inputs;
+                    const int pan = H("pilot_pan_minus") ? -1 : H("pilot_pan_plus");
+                    const int tilt = H("pilot_tilt_minus") ? -1 : H("pilot_tilt_plus");
+                    const char *test_pan = getenv("MERCS_EYE_PAN");
+                    if (test_pan) g_eye_pan = (float)atof(test_pan);
+                    if (reset) {
+                        g_eye_pan = g_eye_tilt = 0.0f;
+                        g_eye_pan_velocity = g_eye_tilt_velocity = 0.0f;
+                    } else if (dt > 0.0f) {
+                        if (g_im_ok && g_im_dev.joy) {
+                            const float blend = 1.0f - powf(2.0f / 3.0f, 30.0f * dt);
+                            int bound;
+                            float axis = im_axis(&g_im, "pilot_pan", ks, 1, &bound);
+                            if (bound && !pan && !test_pan) g_eye_pan += (axis * 70.0f - g_eye_pan) * blend;
+                            axis = im_axis(&g_im, "pilot_tilt", ks, 1, &bound);
+                            if (bound && !tilt) g_eye_tilt += (axis * 60.0f - g_eye_tilt) * blend;
+                        }
+                        g_eye_pan += 70.0f * cockpit_key_delta(&g_eye_pan_velocity, pan, dt);
+                        g_eye_tilt += 60.0f * cockpit_key_delta(&g_eye_tilt_velocity, tilt, dt);
+                        if (pan) g_eye_pan = fminf(70.0f, fmaxf(-70.0f, g_eye_pan));
+                    }
                 }
-                if (H("pilot_pan_reset") || H("pilot_tilt_reset") || g_reset_inputs) g_eye_pan = g_eye_tilt = 0;
                 g_reset_inputs = 0;   /* RESET_INPUTS: one input pass */
                 {   /* zoom_factor (control table: 1..4, camera +0x18 -> the projection's zoom): the same key ramp at
                      * shift 6 (16 /s^2 on the -1..1 control value at 30 fps: a 0.12 s tap 1.00 -> 1.17; DOS: 1.17, then 1.39;

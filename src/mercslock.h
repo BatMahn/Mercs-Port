@@ -19,6 +19,10 @@ enum { MERCS_LOCK_ERROR = -1, MERCS_LOCK_OK = 0, MERCS_LOCK_BUSY = 1 };
  * it could let competing instances lock different inodes for the same overlay. */
 int mercs_launch_lock_acquire(const char *overlay, mercs_launch_lock **out,
                               char *error, size_t error_size);
+/* A working career is shared by all game looks. Hold this while deploying,
+ * running, or recovering a career mission. Manual save slots do not use it. */
+int mercs_career_lock_acquire(const char *directory, mercs_launch_lock **out,
+                              char *error, size_t error_size);
 void mercs_launch_lock_release(mercs_launch_lock *lock);
 
 #endif

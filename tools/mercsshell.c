@@ -93,6 +93,12 @@ typedef char shell_audio_page_order[
     (int)PAGE_INSTANT == (int)MSA_PAGE_INSTANT && (int)PAGE_INSTANT_PARAMS == (int)MSA_PAGE_INSTANT_PARAMS &&
     (int)PAGE_CREW == (int)MSA_PAGE_CREW && (int)PAGE_CREW_BIO == (int)MSA_PAGE_CREW_BIO ? 1 : -1];
 typedef struct {
+    mercs_salvage_wreck wrecks[MERCS_SALVAGE_MAX_WRECKS];
+    uint8_t raw[MERCS_SALVAGE_FILE_MAX];
+    size_t size, count;
+} shell_salvage;
+
+typedef struct {
     char text[512];
     int cap, scale, width, height, baseline;
     Uint32 color;
@@ -168,9 +174,9 @@ typedef struct {
     int personnel_return, room_restart;
     /* Titanium's dynamic salvage: the wrecks of the last return, its yard (an
      * overlay on the debrief page) and Titanium's background picture */
-    mercs_salvage_wreck salvage_wrecks[MERCS_SALVAGE_MAX_WRECKS];
-    int salvage_wreck_count, salvage_open, salvage_used, salvage_bg_ok;
-    size_t salvage_raw_size;   /* the wrecks' salvage.mw2 bytes, in salvage_raw */
+    shell_salvage salvage;
+    int salvage_open, salvage_bg_ok;
+    mercs_launch_lock *deployment_lock;
     mercs_salvage_yard salvage_yard;
     mercs_salvage_view salvage_view;
     shell_image salvage_bg;
@@ -494,29 +500,41 @@ static int stage_career(shell *s, mercs_campaign *next, mercs_shell_state **view
     return 0;
 }
 
-static uint8_t salvage_raw[MERCS_SALVAGE_FILE_MAX];
-
-/* Every native save carries the unsalvaged wreck list while the career is
- * between its return and leaving the debrief (Titanium keeps salvage.mw2 on
- * disk until then), so quitting there does not lose the Salvage Yard. */
-static int store_write(shell *s, int slot, const mercs_campaign *c, const mercs_shell_state *v)
+/* Save a wreck attachment only while the current debrief can still use it. */
+static int store_write_salvage(shell *s, int slot, const mercs_campaign *c,
+                               const mercs_shell_state *v, const shell_salvage *salvage)
 {
-    int keep = s->salvage_wreck_count > 0 && !s->salvage_used && s->salvage_raw_size &&
+    int keep = salvage && salvage->count && !c->salvage_accepted &&
                (c->phase == MERCS_CAMPAIGN_RETURN || c->phase == MERCS_CAMPAIGN_DEBRIEF);
-    return mercs_store_write_attached(s->save_dir, slot, c, v, keep ? salvage_raw : NULL,
-                                      keep ? s->salvage_raw_size : 0, s->status, sizeof s->status);
+    return mercs_store_write_deployment(s->save_dir, slot, c, v, keep ? salvage->raw : NULL,
+                                      keep ? salvage->size : 0, s->deployment_lock, s->status, sizeof s->status);
 }
 
-/* A loaded generation's wreck list, restored only before the debrief is left. */
-static void restore_salvage(shell *s, int slot, const mercs_campaign *c)
+static int store_write(shell *s, int slot, const mercs_campaign *c, const mercs_shell_state *v)
 {
-    size_t size = 0, count = 0;
-    s->salvage_wreck_count = 0; s->salvage_used = 0; s->salvage_raw_size = 0;
-    if ((c->phase != MERCS_CAMPAIGN_RETURN && c->phase != MERCS_CAMPAIGN_DEBRIEF) ||
-        mercs_store_read_salvage(s->save_dir, slot, salvage_raw, sizeof salvage_raw, &size) ||
-        mercs_salvage_decode(salvage_raw, size, s->salvage_wrecks, MERCS_SALVAGE_MAX_WRECKS, &count)) return;
-    s->salvage_wreck_count = (int)count; s->salvage_raw_size = size;
-    fprintf(stderr, "mercs shell: restored salvage wrecks=%d\n", s->salvage_wreck_count);
+    return store_write_salvage(s, slot, c, v, &s->salvage);
+}
+
+static int decode_salvage(shell_salvage *salvage)
+{
+    if (!salvage->size) return 0;
+    return mercs_salvage_decode(salvage->raw, salvage->size, salvage->wrecks,
+                                MERCS_SALVAGE_MAX_WRECKS, &salvage->count);
+}
+
+static void install_salvage(shell *s, const shell_salvage *salvage)
+{
+    if ((s->campaign.phase == MERCS_CAMPAIGN_RETURN || s->campaign.phase == MERCS_CAMPAIGN_DEBRIEF) &&
+        !s->campaign.salvage_accepted && salvage) {
+        if (salvage != &s->salvage) s->salvage = *salvage;
+    } else s->salvage.count = s->salvage.size = 0;
+}
+
+static int snapshot_generated(shell *s, prj_record **records, size_t *count)
+{
+    if (!prj_get_generated(s->archive, records, count)) return 0;
+    snprintf(s->status, sizeof s->status, "Could not stage the current mission resources.");
+    return -1;
 }
 
 static void install_career(shell *s, mercs_campaign *next, const mercs_shell_state *view)
@@ -557,8 +575,9 @@ static void command_auto_assign(shell *s)
     mercs_campaign_free(&next); free(view);
 }
 
-static int commit_career_cue(shell *s, mercs_campaign *next,
-                             const mercs_shell_state *view, int page, int cue)
+static int commit_career_with_salvage(shell *s, mercs_campaign *next,
+                             const mercs_shell_state *view, int page, int cue,
+                             const shell_salvage *salvage)
 {
     mercs_debrief_view prepared = {0};
     if (page == PAGE_DEBRIEF) {
@@ -571,10 +590,11 @@ static int commit_career_cue(shell *s, mercs_campaign *next,
                 scene, s->status, sizeof s->status)) return -1;
     }
     next->resume_page = page;
-    if (store_write(s, -1, next, view)) {
+    if (store_write_salvage(s, -1, next, view, salvage)) {
         mercs_debrief_view_free(&prepared); return -1;
     }
     install_career(s, next, view);
+    install_salvage(s, salvage);
     if (prepared.ready) {
         mercs_debrief_view_free(&s->debrief_view);
         s->debrief_view = prepared;
@@ -585,39 +605,52 @@ static int commit_career_cue(shell *s, mercs_campaign *next,
     return 0;
 }
 
+static int commit_career_cue(shell *s, mercs_campaign *next,
+                             const mercs_shell_state *view, int page, int cue)
+{
+    return commit_career_with_salvage(s, next, view, page, cue, &s->salvage);
+}
+
 static int commit_career(shell *s, mercs_campaign *next,
                           const mercs_shell_state *view, int page)
 { return commit_career_cue(s, next, view, page, -1); }
 
-static void accept_contract(shell *s)
+static int accept_contract_at(shell *s, int choice, int page)
 {
     mercs_campaign next;
     mercs_shell_state *view;
-    if (stage_career(s, &next, &view)) return;
-    if (!mercs_campaign_accept(s->archive, &next, view, s->selected, s->status, sizeof s->status) &&
-        !commit_career(s, &next, view, PAGE_COMPUTER))
-        fprintf(stderr, "mercs shell: contract-accepted=%s\n", s->campaign.campaign);
+    prj_record *previous = NULL;
+    size_t count = 0;
+    int rc = -1;
+    if (stage_career(s, &next, &view)) return -1;
+    if (!snapshot_generated(s, &previous, &count)) {
+        rc = mercs_campaign_accept(s->archive, &next, view, choice, s->status, sizeof s->status);
+        if (!rc) rc = commit_career(s, &next, view, page);
+        if (rc) prj_restore_generated(s->archive, previous, count);
+        else prj_free_generated(previous, count);
+    }
     mercs_campaign_free(&next); free(view);
+    return rc;
+}
+
+static void accept_contract(shell *s)
+{
+    if (!accept_contract_at(s, s->selected, PAGE_COMPUTER))
+        fprintf(stderr, "mercs shell: contract-accepted=%s\n", s->campaign.campaign);
 }
 
 /* Original novice hall boarding selects the authored successor and transfers
  * its roster at event0xc016. Chained next-mission/replay debriefs do not. */
 static int accept_training_boarding(shell *s)
 {
-    mercs_campaign next;
-    mercs_shell_state *view;
     uint32_t choice;
-    int rc = -1;
     if (s->mode || s->campaign.active) return 0;
     if (!s->campaign.document) return -1;
     choice = le32(mercs_save_header(s->campaign.document) + 0x239e);
     if (choice >= (uint32_t)s->career.mission_count) {
         snprintf(s->status, sizeof s->status, "The authored next training contract is unavailable."); return -1;
     }
-    if (stage_career(s, &next, &view)) return -1;
-    if (!mercs_campaign_accept(s->archive, &next, view, (int)choice, s->status, sizeof s->status))
-        rc = commit_career(s, &next, view, PAGE_HALL);
-    mercs_campaign_free(&next); free(view); return rc;
+    return accept_contract_at(s, (int)choice, PAGE_HALL);
 }
 
 static void roster_change(shell *s, int direction, int aero)
@@ -775,10 +808,10 @@ static int salvage_available(const shell *s)
 {
     char database[PORTCFG_PATH * 2], dir[PORTCFG_PATH];
     const char *scene = salvage_scene(s);
-    if (s->salvage_used || s->campaign.phase != MERCS_CAMPAIGN_DEBRIEF || s->career.mode != 1 ||
+    if (s->campaign.salvage_accepted || s->campaign.phase != MERCS_CAMPAIGN_DEBRIEF || s->career.mode != 1 ||
         !s->campaign.report.success || salvage_assets(s, database, dir)) return 0;
     if (mercs_salvage_is_out3(scene)) return 1;
-    return s->salvage_wreck_count > 0 &&
+    return s->salvage.count > 0 &&
            mercs_salvage_allowed(scene, !strncasecmp(s->campaign.campaign, "RAN", 3));
 }
 
@@ -787,7 +820,7 @@ static int salvage_available(const shell *s)
 static void salvage_debrief_note(shell *s)
 {
     const char *scene = salvage_scene(s);
-    mdv_salvage_note = s->salvage_wreck_count > 0 && !s->salvage_used && s->career.mode == 1 &&
+    mdv_salvage_note = s->salvage.count > 0 && !s->campaign.salvage_accepted && s->career.mode == 1 &&
         !mercs_salvage_is_out3(scene) &&
         !mercs_salvage_allowed(scene, !strncasecmp(s->campaign.campaign, "RAN", 3)) ?
         "\\nNo opportunity for salvage was available.\\n" : NULL;
@@ -819,10 +852,10 @@ static void open_salvage(shell *s)
         }
         if (!s->salvage_bg_ok) { game_notice(s, "Titanium's Salvage background could not be read.#Ok"); return; }
     }
-    rc = mercs_salvage_yard_open(&s->salvage_yard, s->archive, s->salvage_wrecks,
-                                 (size_t)s->salvage_wreck_count, mercs_salvage_is_out3(salvage_scene(s)),
+    rc = mercs_salvage_yard_open(&s->salvage_yard, s->archive, s->salvage.wrecks,
+                                 (size_t)s->salvage.count, mercs_salvage_is_out3(salvage_scene(s)),
                                  s->campaign.document);
-    if (rc) { game_notice(s, "No salvage.|#Ok"); s->salvage_used = 1; return; }
+    if (rc) { game_notice(s, "No salvage.|#Ok"); return; }
     mercs_art_set_extra_dir(s->art, dir);
     mercs_art_begin_page(s->art);
     mercs_salvage_view_open(&s->salvage_view, &s->salvage_yard, &s->salvage_bg);
@@ -841,15 +874,13 @@ static void exit_salvage(shell *s)
     if (!game_question(s, "Accept Salvage?|", 0)) return;
     if (stage_career(s, &next, &view)) return;
     mercs_save_swap(next.document, s->salvage_yard.document);
-    s->salvage_used = 1;   /* the accepted yard's generation no longer carries the wrecks */
+    next.salvage_accepted = 1;
     if (mercs_campaign_hydrate(s->archive, &next, view, s->status, sizeof s->status) ||
         commit_career(s, &next, view, PAGE_DEBRIEF)) {
-        s->salvage_used = 0;
         mercs_save_swap(next.document, s->salvage_yard.document);
         mercs_campaign_free(&next); free(view); return;
     }
     mercs_campaign_free(&next); free(view);
-    s->salvage_used = 1; s->salvage_wreck_count = 0;
     close_salvage(s);
     continue_debrief(s);
 }
@@ -886,7 +917,6 @@ static void continue_debrief(shell *s)
     }
     if (!s->running || stage_career(s, &next, &view)) return;
     if (!mercs_campaign_continue(s->archive, &next, view, s->status, sizeof s->status)) {
-        s->salvage_wreck_count = 0; s->salvage_used = 0;   /* Titanium removes salvage.mw2 on leaving the debrief */
         page = next.phase == MERCS_CAMPAIGN_ENDED ? PAGE_MENU : next.active ? PAGE_BRIEFING : PAGE_HALL;
         if (page == PAGE_BRIEFING) s->brief_tab = 0;
         commit_career(s, &next, view, page);
@@ -1260,9 +1290,12 @@ static void load_slot(shell *s, int slot, int autosave)
     mercs_campaign next;
     mercs_debrief_view prepared = {0};
     mercs_shell_state *view = calloc(1, sizeof *view);
-    int rc,original=0;char path[PORTCFG_PATH];uint32_t original_event=0;
+    shell_salvage *salvage = calloc(1, sizeof *salvage);
+    prj_record *previous = NULL;
+    size_t previous_count = 0;
+    int rc,original=0,snapshotted=0,installed=0;char path[PORTCFG_PATH];uint32_t original_event=0;
     memset(&next, 0, sizeof next);
-    if (!view) { snprintf(s->status, sizeof s->status, "Not enough memory to load the career."); return; }
+    if (!view || !salvage) { snprintf(s->status, sizeof s->status, "Not enough memory to load the career."); goto done; }
     if(!autosave&&slot>=0&&slot<10&&!original_slot_path(s,slot,path)){
         char title[256],question[160];int native=mercs_store_title(s->save_dir,slot,title,sizeof title);
         if(native==1)original=1;
@@ -1272,13 +1305,17 @@ static void load_slot(shell *s, int slot, int autosave)
             if(!s->running)goto done;
         }
     }
+    if (snapshot_generated(s, &previous, &previous_count)) goto done;
+    snapshotted = 1;
     if(original){
         rc=mercs_store_import_original(path,s->archive,&next,view,&original_event,s->status,sizeof s->status);
         if(!rc)next.resume_page=imported_save_page(original_event);
-    }else rc = mercs_store_read(s->save_dir, slot, s->archive, &next, view, s->status, sizeof s->status);
-    if (!rc) {
-        if (original) { s->salvage_wreck_count = 0; s->salvage_used = 0; s->salvage_raw_size = 0; }
-        else restore_salvage(s, slot, &next);
+    }else rc = mercs_store_read_attached(s->save_dir, slot, s->archive, &next, view,
+                                         salvage->raw, sizeof salvage->raw, &salvage->size,
+                                         s->status, sizeof s->status);
+    if (!rc && decode_salvage(salvage)) {
+        snprintf(s->status, sizeof s->status, "The selected career's salvage attachment is invalid.");
+        goto done;
     }
     if (rc == 1 && !autosave) snprintf(s->status, sizeof s->status, "No saved games...");
     if (!rc) {
@@ -1296,21 +1333,27 @@ static void load_slot(shell *s, int slot, int autosave)
                        s->status, sizeof s->status)) goto done;
             }
             install_career(s, &next, view);
+            install_salvage(s, salvage);
             if (prepared.ready) {
                 mercs_debrief_view_free(&s->debrief_view); s->debrief_view = prepared;
                 memset(&prepared, 0, sizeof prepared); s->debrief_prepared = 1;
             }
             set_page(s, page);
         }
-        else if (commit_career_cue(s, &next, view, page, MSA_CUE_SAVE_LOAD)) goto done;
+        else if (commit_career_with_salvage(s, &next, view, page, MSA_CUE_SAVE_LOAD, salvage)) goto done;
+        installed = 1;
         s->after_save = 0;
         fprintf(stderr, "mercs shell: loaded slot=%d phase=%d campaign=%s\n",
                 slot, s->campaign.phase, s->campaign.campaign);
         resume_campaign(s);
     }
 done:
+    if (snapshotted) {
+        if (installed) prj_free_generated(previous, previous_count);
+        else prj_restore_generated(s->archive, previous, previous_count);
+    }
     mercs_debrief_view_free(&prepared);
-    mercs_campaign_free(&next); free(view);
+    mercs_campaign_free(&next); free(view); free(salvage);
 }
 
 static void prepare_lines(shell *s)
@@ -1652,6 +1695,7 @@ static int consume_return(shell *s, const char *overlay, const mercs_exchange_la
     mercs_career_import_result imported;
     mercs_campaign next;
     mercs_shell_state *view = NULL;
+    shell_salvage *salvage = NULL;
     int rc = returned ? mercs_exchange_read(overlay, launch, returned) : MERCS_EXCHANGE_IO;
     memset(&next, 0, sizeof next);
     if (rc == MERCS_EXCHANGE_IO) {
@@ -1664,21 +1708,24 @@ static int consume_return(shell *s, const char *overlay, const mercs_exchange_la
     if (mercs_shell_apply_return(view, next.accepted, launch, returned, &imported, s->status, sizeof s->status)) {
         rc = 1; goto done;
     }
-    s->salvage_wreck_count = 0; s->salvage_used = 0; s->salvage_raw_size = 0;
-    {   /* Titanium's wreck list, for the debrief's Salvage Yard; read before the
-         * return commits so the RETURN generation already carries it */
-        int i, renderer = -1;
-        size_t size = 0, count = 0;
-        for (i = 0; i < 3; i++) if (!strcmp(launch->edition, portcfg_mercs_name(shell_looks[i]))) renderer = shell_looks[i];
-        if (renderer >= 0 && portcfg_dynamic_salvage(s->cfg, renderer) &&
-            !mercs_exchange_read_salvage(overlay, launch, salvage_raw, sizeof salvage_raw, &size) &&
-            !mercs_salvage_decode(salvage_raw, size, s->salvage_wrecks, MERCS_SALVAGE_MAX_WRECKS, &count)) {
-            s->salvage_wreck_count = (int)count; s->salvage_raw_size = size;
+    {
+        int renderer = portcfg_mercs_parse(launch->edition);
+        if (renderer >= 0 && portcfg_dynamic_salvage(s->cfg, renderer)) {
+            size_t size = 0;
+            salvage = calloc(1, sizeof *salvage);
+            if (!salvage) {
+                snprintf(s->status, sizeof s->status, "Not enough memory to load the mission's salvage.");
+                rc = -1; goto done;
+            }
+            if (!mercs_exchange_read_salvage(overlay, launch, salvage->raw, sizeof salvage->raw, &size)) {
+                salvage->size = size;
+                if (decode_salvage(salvage)) salvage->size = salvage->count = 0;
+            }
+            fprintf(stderr, "mercs shell: salvage wrecks=%zu\n", salvage->count);
         }
-        fprintf(stderr, "mercs shell: salvage wrecks=%d\n", s->salvage_wreck_count);
     }
     if (mercs_campaign_return(&next, view, s->status, sizeof s->status) ||
-        commit_career(s, &next, view, PAGE_COMMAND)) { s->salvage_wreck_count = 0; s->salvage_raw_size = 0; rc = -1; goto done; }
+        commit_career_with_salvage(s, &next, view, PAGE_COMMAND, -1, salvage)) { rc = -1; goto done; }
     /* Only a committed career may acknowledge or delete a transient import. */
     if (imported.request_delete || returned->mech_count) {
         size_t i;
@@ -1696,7 +1743,7 @@ static int consume_return(shell *s, const char *overlay, const mercs_exchange_la
             s->career.last_msn.outcome, mercs_car_player_status(&s->career.last_car), imported.action);
     rc = 0;
 done:
-    mercs_campaign_free(&next); free(view); free(returned); return rc;
+    mercs_campaign_free(&next); free(view); free(returned); free(salvage); return rc;
 }
 
 static int restore_unreturned_launch(shell *s)
@@ -1723,7 +1770,11 @@ static void resume_campaign(shell *s)
         if (edition < 0 || portcfg_overlay_dir(s->cfg, portcfg_mercs_overlay(edition), overlay, sizeof overlay, 0)) {
             snprintf(s->status, sizeof s->status, "The pending mission's installation folder could not be opened."); return;
         }
-        if (mercs_launch_lock_acquire(overlay, &lock, s->status, sizeof s->status) != MERCS_LOCK_OK) return;
+        if (mercs_career_lock_acquire(s->save_dir, &s->deployment_lock, s->status, sizeof s->status) != MERCS_LOCK_OK) return;
+        if (mercs_launch_lock_acquire(overlay, &lock, s->status, sizeof s->status) != MERCS_LOCK_OK) {
+            mercs_launch_lock_release(s->deployment_lock); s->deployment_lock = NULL;
+            return;
+        }
         rc = mercs_exchange_load(overlay, s->campaign.launch_token, &launch);
         if (!rc && strcmp(launch.edition, s->campaign.launch_edition)) rc = MERCS_EXCHANGE_INVALID;
         if (!rc) rc = consume_return(s, overlay, &launch);
@@ -1737,6 +1788,7 @@ static void resume_campaign(shell *s)
             snprintf(s->status, sizeof s->status,
                      "The interrupted mission has no complete return. Your previous mech condition has been restored.");
         mercs_launch_lock_release(lock);
+        mercs_launch_lock_release(s->deployment_lock); s->deployment_lock = NULL;
         if (rc < 0) return;
     }
     if (s->campaign.phase == MERCS_CAMPAIGN_RETURN) enter_debrief(s);
@@ -1761,7 +1813,8 @@ static void launch_mission(shell *s)
     if (portcfg_overlay_dir(s->cfg, portcfg_mercs_overlay(s->edition), overlay, sizeof overlay, 1) || dp_set_write_root(overlay)) {
         snprintf(s->status, sizeof s->status, "The game installation folder is not writable: %s", strerror(errno)); return;
     }
-    if (mercs_launch_lock_acquire(overlay, &launch_lock, s->status, sizeof s->status) != MERCS_LOCK_OK) return;
+    if (mercs_career_lock_acquire(s->save_dir, &s->deployment_lock, s->status, sizeof s->status) != MERCS_LOCK_OK) return;
+    if (mercs_launch_lock_acquire(overlay, &launch_lock, s->status, sizeof s->status) != MERCS_LOCK_OK) goto done;
     if (stage_career(s, &next, &view)) goto done;
     if (prepare_roster_launch(s,&next,view,overlay,&launch)) goto done;
     snprintf(scene, sizeof scene, "%s", view->missions[next.accepted].scene);
@@ -1803,6 +1856,7 @@ static void launch_mission(shell *s)
 done:
     mercs_campaign_free(&next); free(view); mercs_launch_lock_release(launch_lock);
     if (s->running && s->campaign.phase == MERCS_CAMPAIGN_RETURN) enter_debrief(s);
+    mercs_launch_lock_release(s->deployment_lock); s->deployment_lock = NULL;
     if (s->running) refresh_mission_graphics(s);
 }
 
@@ -2936,6 +2990,7 @@ static int system_event(shell *s, const SDL_Event *event)
         if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) s->running = 0;
         else if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             mercs_dialog_cancel_press(&s->dialog);
+            s->press_held = 0;
             s->combat.drag = -1;
             s->mouse_x = s->mouse_y = -1;
         } else if (event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
@@ -3497,6 +3552,10 @@ int mercs_shell_run(const char *exe, portcfg *cfg, int edition)
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { mercs_gui_error(SDL_GetError()); goto cleanup; }
     initialized = 1;
     if (cfg->mode != 1) flags |= SDL_WINDOW_FULLSCREEN;
+    /* The movie and room entry can both recenter the hidden cursor. On SDL3
+     * repeated warps otherwise switch the shell's absolute pointer to relative
+     * mode, so it no longer tracks the menu hotspots. */
+    SDL_SetHint(SDL_HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, "0");
     s->window = SDL_CreateWindow("MechWarrior 2: Mercenaries", 1280, 960, flags);
     if (!s->window) { mercs_gui_error(SDL_GetError()); goto cleanup; }
     mercs_set_window_icon(s->window);

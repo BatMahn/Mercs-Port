@@ -109,9 +109,9 @@ static void models(prj_archive *a)
 
 static void scenes(prj_archive *a)
 {
-    static const char *names[] = {"BET2SCN1", "BIG1SCN1", "BUZ1SCN1", "GRA2SCN1"};
+    static const char *names[] = {"BET2SCN1", "BIG1SCN1", "BUZ1SCN1", "GRA2SCN1", "OUT4SCN1"};
     int scene, hips, checked = 0, negative = 0;
-    for (hips = 0; hips < 2; hips++) for (scene = 0; scene < 4; scene++) {
+    for (hips = 0; hips < 2; hips++) for (scene = 0; scene < (int)(sizeof names / sizeof names[0]); scene++) {
         world_actor *actors = NULL;
         msim *s = calloc(1, sizeof *s);
         int count = 0, i;
@@ -122,7 +122,7 @@ static void scenes(prj_archive *a)
         start = calloc((size_t)(count ? count : 1), sizeof *start); assert(start);
         for (i = 0; i < count; i++) start[i] = actors[i].mech.origin[1];
         assert(!msim_init(s, a, names[scene], actors, count));
-        for (i = 0; i < count; i++) if (actors[i].unit_class == 5 || actors[i].unit_class == 8) {
+        for (i = 0; i < count; i++) if (actors[i].unit_class == 5 || actors[i].unit_class == 8 || !strcmp(actors[i].skel, "TURRETE")) {
             mech3d *m = &actors[i].mech;
             float origin[3] = {(float)m->origin[0], s->units[i].y, (float)m->origin[2]};
             float target[3], from[3], dir[3] = {0, 0, 1}, dv[3] = {0, 0, 10000}, dist, t;

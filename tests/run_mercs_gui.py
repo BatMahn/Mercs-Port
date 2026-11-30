@@ -25,7 +25,7 @@ parser.add_argument('--exe', type=Path, default=Path(__file__).resolve().parents
 parser.add_argument('--profiles-only', action='store_true', help='Check all three game looks and preserved Training assignment; skip the already-tested intro')
 args = parser.parse_args()
 OUT = args.output.resolve()
-EXE = args.exe.resolve()
+SOURCE_EXE = args.exe.resolve()
 GAME = OUT / "Mercs data 'quoted'"
 SOURCE = args.game.resolve()
 if SOURCE == OUT or SOURCE in OUT.parents or OUT in SOURCE.parents:
@@ -33,6 +33,15 @@ if SOURCE == OUT or SOURCE in OUT.parents or OUT in SOURCE.parents:
 if GAME.exists():
     parser.error('The private game fixture already exists; choose a new --output directory')
 OUT.mkdir(parents=True, exist_ok=True)
+
+# Folder discovery uses the real executable path and the home directory.
+# Isolate both so an installed game cannot bypass the test picker.
+APP_DIR = OUT / 'app'
+APP_DIR.mkdir()
+EXE = APP_DIR / SOURCE_EXE.name
+shutil.copy2(SOURCE_EXE, EXE)
+TEST_HOME = OUT / 'home'
+TEST_HOME.mkdir()
 
 def copy_fixture(source, destination):
     # Buffered copying avoids fast-copy/sendfile surprises in virtual filesystems.
@@ -72,6 +81,7 @@ xlib = C.CDLL(ctypes.util.find_library('X11'))
 _xtst_name = ctypes.util.find_library('Xtst')
 xtst = C.CDLL(_xtst_name) if _xtst_name else None
 if xtst:
+    xtst.XTestFakeMotionEvent.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_ulong]
     xtst.XTestFakeButtonEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
     xtst.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
 Window = C.c_ulong
@@ -85,6 +95,7 @@ class KeyEvent(C.Structure):
 class Event(C.Union):
     _fields_ = [('key', KeyEvent), ('pad', C.c_long * 24)]
 xlib.XOpenDisplay.argtypes = [C.c_char_p]; xlib.XOpenDisplay.restype = Display
+xlib.XDefaultScreen.argtypes = [Display]
 xlib.XDefaultRootWindow.argtypes = [Display]; xlib.XDefaultRootWindow.restype = Window
 xlib.XQueryTree.argtypes = [Display, Window, C.POINTER(Window), C.POINTER(Window), C.POINTER(C.POINTER(Window)), C.POINTER(C.c_uint)]
 xlib.XFetchName.argtypes = [Display, Window, C.POINTER(C.c_char_p)]
@@ -92,6 +103,8 @@ xlib.XFree.argtypes = [C.c_void_p]
 xlib.XStringToKeysym.argtypes = [C.c_char_p]; xlib.XStringToKeysym.restype = C.c_ulong
 xlib.XKeysymToKeycode.argtypes = [Display, C.c_ulong]; xlib.XKeysymToKeycode.restype = C.c_ubyte
 xlib.XSendEvent.argtypes = [Display, Window, C.c_int, C.c_long, C.POINTER(Event)]
+xlib.XGetInputFocus.argtypes = [Display, C.POINTER(Window), C.POINTER(C.c_int)]
+xlib.XTranslateCoordinates.argtypes = [Display, Window, Window, C.c_int, C.c_int, C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(Window)]
 xlib.XSetInputFocus.argtypes = [Display, Window, C.c_int, C.c_ulong]
 xlib.XFlush.argtypes = [Display]
 xlib.XWarpPointer.argtypes = [Display, Window, Window, C.c_int, C.c_int, C.c_uint, C.c_uint, C.c_int, C.c_int]
@@ -101,7 +114,7 @@ xlib.XCloseDisplay.argtypes = [Display]
 display_name = next(':' + str(n) for n in range(210, 240)
                     if not Path('/tmp/.X' + str(n) + '-lock').exists())
 env = {k: v for k, v in os.environ.items() if not k.startswith('MERCS_')}
-env.update(DISPLAY=display_name, SDL_VIDEO_DRIVER='x11', SDL_AUDIO_DRIVER='dummy',
+env.update(HOME=str(TEST_HOME), DISPLAY=display_name, SDL_VIDEO_DRIVER='x11', SDL_AUDIO_DRIVER='dummy',
            LIBGL_ALWAYS_SOFTWARE='1', MERCS_CONFIG=str(CFG),
            MERCS_PICKER=shlex.quote(str(PICKER)),
            MERCS_AUTOPILOT=f'10,0,0,0,{OUT}/native-first-mission.ppm,1',
@@ -188,14 +201,20 @@ def click(x, y):
     scale = min(width.value / 640, height.value / 480)
     px = round((width.value - 640 * scale) / 2 + x * scale)
     py = round((height.value - 480 * scale) / 2 + y * scale)
-    xlib.XSetInputFocus(display, window, 2, 0)
-    xlib.XWarpPointer(display, 0, window, 0, 0, 0, 0, px, py)
-    xlib.XFlush(display); time.sleep(0.1)
-    if xtst:   # SDL3 reads the mouse through XInput2, which a sent core event does not reach: press through XTest
+    if not has_focus():
+        xlib.XSetInputFocus(display, window, 2, 0)
+    if xtst:   # SDL3's XInput2 needs real motion and button events.
+        root_x, root_y, child = C.c_int(), C.c_int(), Window()
+        if not xlib.XTranslateCoordinates(display, window, root_window, px, py, C.byref(root_x), C.byref(root_y), C.byref(child)):
+            raise RuntimeError('Cannot map the click to the root window')
+        xtst.XTestFakeMotionEvent(display, xlib.XDefaultScreen(display), root_x.value, root_y.value, 0)
+        xlib.XFlush(display); time.sleep(0.1)
         for pressed in (1, 0):
             xtst.XTestFakeButtonEvent(display, 1, pressed, 0); xlib.XFlush(display); time.sleep(0.05)
         time.sleep(0.15)
         return
+    xlib.XWarpPointer(display, 0, window, 0, 0, 0, 0, px, py)
+    xlib.XFlush(display); time.sleep(0.1)
     for kind, mask, state in ((4, 4, 0), (5, 8, 256)):
         e = Event(); e.key.type = kind; e.key.display = display; e.key.window = window
         e.key.root = root_window; e.key.same_screen = 1; e.key.keycode = 1
@@ -240,6 +259,7 @@ def register_commander():
     skip_movie('MLAND2')
     wait_for('page=starport')
     capture('02-starport')
+    time.sleep(2)
     go(260, 320, 'registration')
     capture('03-registration')
     type_text('hawkes'); press('Return'); type_text('merc unit')
@@ -316,9 +336,9 @@ def launch_profiles():
             capture('briefing-original-av')
         count = log_text().count('mission-return=TRA1SCN1 result=0') + 1
         click(420, 452)
-        wait_for('mission-return=TRA1SCN1 result=0', timeout=60, count=count)
+        wait_for('mission-return=TRA1SCN1 result=0', timeout=120, count=count)
         expected_paths = 'launch-profile=' + name + ' overlay=' + str(GAME / 'install' / overlay) + ' music=' + str(GAME / 'music')
-        assert expected_paths in log_text()
+        assert expected_paths in log_text(), 'The mission child used the wrong game folder or profile'
         # the deployed loadout went out through the overlay; the shell deletes that transient MEK once the return is committed
         assert 'return committed' in log_text() or (GAME / 'install' / overlay / 'MEK/PLY00MER.MEK').is_file()
         assert log_text().count('Player: COMMANDO / PLY00MER') == index
@@ -347,6 +367,11 @@ try:
     logfile = LOG_PATH.open('w')
     app = subprocess.Popen([str(EXE)], cwd=OUT, env=env,
                            stdout=logfile, stderr=subprocess.STDOUT, start_new_session=True)
+    wait_for('page=main-menu')
+    if not COUNTER.is_file() or COUNTER.read_text().splitlines() != ['chosen']:
+        raise RuntimeError('The isolated launch did not use the test picker')
+    if 'game=' + str(GAME) not in CFG.read_text().splitlines():
+        raise RuntimeError('The isolated launch did not select the private game folder')
     if not args.profiles_only:
         wait_for('movie=MINTRO'); window = find_window()
         time.sleep(1)
@@ -375,15 +400,17 @@ try:
         click(560, 315); time.sleep(1.5)
     capture('training-panther-original-roster')
     go(550, 450, 'mission-command'); go(120, 330, 'briefing')
-    click(420, 452); wait_for('mission-return=TRA1SCN1 result=0', timeout=60, count=4)
+    click(420, 452); wait_for('mission-return=TRA1SCN1 result=0', timeout=120, count=4)
     assert 'Player: PANTHER / PNT00MER' in log_text()
     (OUT / 'native-first-mission.ppm').replace(OUT / 'native-training-panther.ppm')
     report['checks'].append('Original Mercenary mode/letter/DropShip/Duty Roster; Mission Command assigns the Commando, NEXT cycles Jenner -> Panther; actual Panther deployment returns normally')
     # Changing one shell preference must merge the latest simulation settings.
     config = CFG.read_text().replace('hud_layout=wide', 'hud_layout=original').replace('dos_shading=dithered', 'dos_shading=smooth')
     CFG.write_text(config)
-    press('F10'); click(440, 225); click(440, 294)
-    assert 'hud_layout=original' in CFG.read_text() and 'dos_shading=smooth' in CFG.read_text()
+    press('F10'); click(440, 195); click(440, 247)
+    saved = CFG.read_text().splitlines()
+    assert 'videos=crt_curved' in saved and 'video_fit=stretch' in saved
+    assert 'hud_layout=original' in saved and 'dos_shading=smooth' in saved
     click(365, 361); wait_for('game-look=direct3d', count=2)
     press('Escape'); escape_to_menu(); quit_app()
     assert app.returncode == 0 and COUNTER.read_text().count('chosen') == 1
@@ -395,7 +422,7 @@ try:
     window = find_window(); capture('12-remembered-look-folder')
     quit_app()
     assert app.returncode == 0 and COUNTER.read_text().count('chosen') == 1
-    report['checks'].append('Fullscreen/CRT/fitting preferences still merge safely; Direct3D and game folder survive restart without a repeated picker')
+    report['checks'].append('Movie look and fit merge with simulation preferences; Direct3D and the game folder survive restart without a repeated picker')
     report['success'] = True
 except Exception as error:
     report['success'] = False; report['error'] = str(error)

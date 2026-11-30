@@ -34,8 +34,8 @@ static int lock_busy(char *error, size_t error_size)
         "Another Mercenaries window is using this edition's mission files. Finish its mission, then try again.");
 }
 
-int mercs_launch_lock_acquire(const char *overlay, mercs_launch_lock **out,
-                              char *error, size_t error_size)
+static int acquire_lock(const char *overlay, const char *name, mercs_launch_lock **out,
+                        char *error, size_t error_size)
 {
     char path[4096], message[256];
     int length;
@@ -43,7 +43,7 @@ int mercs_launch_lock_acquire(const char *overlay, mercs_launch_lock **out,
     if (error && error_size) error[0] = 0;
     if (!out || *out || !overlay || !overlay[0])
         return lock_message(MERCS_LOCK_ERROR, error, error_size, "The mission installation folder is not ready.");
-    length = snprintf(path, sizeof path, "%s/MERCS.LCK", overlay);
+    length = snprintf(path, sizeof path, "%s/%s", overlay, name);
     if (length < 0 || (size_t)length >= sizeof path)
         return lock_message(MERCS_LOCK_ERROR, error, error_size, "The mission installation path is too long.");
     lock = malloc(sizeof *lock);
@@ -107,6 +107,21 @@ int mercs_launch_lock_acquire(const char *overlay, mercs_launch_lock **out,
 #endif
     *out = lock;
     return MERCS_LOCK_OK;
+}
+
+int mercs_launch_lock_acquire(const char *overlay, mercs_launch_lock **out,
+                              char *error, size_t error_size)
+{
+    return acquire_lock(overlay, "MERCS.LCK", out, error, error_size);
+}
+
+int mercs_career_lock_acquire(const char *directory, mercs_launch_lock **out,
+                              char *error, size_t error_size)
+{
+    int rc = acquire_lock(directory, "DEPLOY.LCK", out, error, error_size);
+    if (rc == MERCS_LOCK_BUSY)
+        lock_message(rc, error, error_size, "Another Mercenaries window is using the working career for a mission.");
+    return rc;
 }
 
 void mercs_launch_lock_release(mercs_launch_lock *lock)

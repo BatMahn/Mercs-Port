@@ -63,6 +63,14 @@ int main(int argc, char **argv)
     assert(!portcfg_save(NULL, &c));
     assert(!portcfg_load(NULL, &saved) && saved.gpu == PORTCFG_GPU_AUTO);
     check_other_settings(&saved);
+#ifdef __linux__
+    if (!stat("/dev/full", &st) && S_ISCHR(st.st_mode)) {
+        assert(!setenv("MERCS_CONFIG", "/dev/full", 1));
+        assert(portcfg_save(NULL, &c));
+        assert(!setenv("MERCS_CONFIG", argv[1], 1));
+        assert(!portcfg_load(NULL, &saved) && saved.gpu == PORTCFG_GPU_AUTO);
+    }
+#endif
     assert(!remove(argv[1]));
     puts("PASS: GPU default, all three preferences, legacy/invalid settings and save normalization; Mercs appearance, CRT movies, filtering, HUD and low resolution retained.");
     return 0;

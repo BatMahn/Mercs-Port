@@ -62,33 +62,19 @@ static inline int mercs_file_directory(const char *parent, const char *name,
     return 0;
 }
 
-static inline int mercs_atomic_write(const char *dir, const char *name, const uint8_t *bytes,
-                        size_t count, char *error, size_t error_size)
+/* Publish only a closed, fully written temporary file in the same directory. */
+static inline int mercs_replace_file(const char *path,
+                                    int (*write_data)(FILE *, const void *),
+                                    const void *context)
 {
-    char path[2048], temporary[2100];
-    int n, bad = 0, saved_errno;
+    char temporary[4200];
     FILE *f;
-    if (!name || !name[0] || strchr(name, '/') || strchr(name, '\\') ||
-        !strcmp(name, ".") || !strcmp(name, "..") || (!bytes && count)) {
-        errno = EINVAL; return mercs_file_failure(error, error_size, "file name");
-    }
+    int fd, bad = 0, saved_errno;
 #ifdef _WIN32
     HANDLE h;
-    int fd, attempt;
-    DWORD attrs = dir ? GetFileAttributesA(dir) : INVALID_FILE_ATTRIBUTES;
-    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
-        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) { errno = EINVAL; return mercs_file_failure(error, error_size, name); }
-#else
-    struct stat st;
-    int fd;
-    if (!dir || lstat(dir, &st) || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
-        errno = EINVAL; return mercs_file_failure(error, error_size, name);
-    }
+    int attempt;
 #endif
-    if (dp_resolve_in(dir, name, path, sizeof path)) {
-        n = snprintf(path, sizeof path, "%s/%s", dir, name);
-        if (n < 0 || (size_t)n >= sizeof path) { errno = ENAMETOOLONG; return mercs_file_failure(error, error_size, name); }
-    }
+    if (strlen(path) >= sizeof temporary - 48) { errno = ENAMETOOLONG; return -1; }
 #ifdef _WIN32
     for (attempt = 0; attempt < 100; attempt++) {
         snprintf(temporary, sizeof temporary, "%s.tmp-%lu-%d", path, (unsigned long)GetCurrentProcessId(), attempt);
@@ -96,14 +82,14 @@ static inline int mercs_atomic_write(const char *dir, const char *name, const ui
         if (h != INVALID_HANDLE_VALUE) break;
         if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) break;
     }
-    if (h == INVALID_HANDLE_VALUE) { errno = EIO; return mercs_file_failure(error, error_size, name); }
+    if (h == INVALID_HANDLE_VALUE) { errno = EIO; return -1; }
     fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY);
-    if (fd < 0) { CloseHandle(h); remove(temporary); return mercs_file_failure(error, error_size, name); }
+    if (fd < 0) { CloseHandle(h); remove(temporary); return -1; }
     f = _fdopen(fd, "wb");
 #else
     snprintf(temporary, sizeof temporary, "%s.tmp-XXXXXX", path);
     fd = mkstemp(temporary);
-    if (fd < 0) return mercs_file_failure(error, error_size, name);
+    if (fd < 0) return -1;
     f = fdopen(fd, "wb");
 #endif
     if (!f) {
@@ -112,9 +98,9 @@ static inline int mercs_atomic_write(const char *dir, const char *name, const ui
 #else
         close(fd);
 #endif
-        remove(temporary); return mercs_file_failure(error, error_size, name);
+        remove(temporary); return -1;
     }
-    if (fwrite(bytes, 1, count, f) != count || fflush(f)) bad = 1;
+    if (write_data(f, context) || fflush(f)) bad = 1;
 #ifdef _WIN32
     if (!bad && _commit(fd)) bad = 1;
 #else
@@ -129,7 +115,46 @@ static inline int mercs_atomic_write(const char *dir, const char *name, const ui
         if (rename(temporary, path)) { bad = 1; saved_errno = errno; }
 #endif
     }
-    if (bad) { remove(temporary); errno = saved_errno ? saved_errno : EIO; return mercs_file_failure(error, error_size, name); }
+    if (bad) { remove(temporary); errno = saved_errno ? saved_errno : EIO; return -1; }
+    return 0;
+}
+
+typedef struct {
+    const uint8_t *bytes;
+    size_t count;
+} mercs_file_bytes;
+
+static inline int mercs_write_bytes(FILE *f, const void *context)
+{
+    const mercs_file_bytes *data = context;
+    return data->count && fwrite(data->bytes, 1, data->count, f) != data->count;
+}
+
+static inline int mercs_atomic_write(const char *dir, const char *name, const uint8_t *bytes,
+                        size_t count, char *error, size_t error_size)
+{
+    char path[2048];
+    int n;
+    if (!name || !name[0] || strchr(name, '/') || strchr(name, '\\') ||
+        !strcmp(name, ".") || !strcmp(name, "..") || (!bytes && count)) {
+        errno = EINVAL; return mercs_file_failure(error, error_size, "file name");
+    }
+#ifdef _WIN32
+    DWORD attrs = dir ? GetFileAttributesA(dir) : INVALID_FILE_ATTRIBUTES;
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) { errno = EINVAL; return mercs_file_failure(error, error_size, name); }
+#else
+    struct stat st;
+    if (!dir || lstat(dir, &st) || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
+        errno = EINVAL; return mercs_file_failure(error, error_size, name);
+    }
+#endif
+    if (dp_resolve_in(dir, name, path, sizeof path)) {
+        n = snprintf(path, sizeof path, "%s/%s", dir, name);
+        if (n < 0 || (size_t)n >= sizeof path) { errno = ENAMETOOLONG; return mercs_file_failure(error, error_size, name); }
+    }
+    mercs_file_bytes data = {bytes, count};
+    if (mercs_replace_file(path, mercs_write_bytes, &data)) return mercs_file_failure(error, error_size, name);
     return 0;
 }
 

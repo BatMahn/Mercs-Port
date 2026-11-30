@@ -1,5 +1,6 @@
 #include "mercscampaign.h"
 #include "mercsstore.h"
+#include "mercslock.h"
 #include "mercseconomy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -303,7 +304,10 @@ static void check_corruption(prj_archive *a,const char *dir)
 static void check_store_failure(prj_archive *a,const char *dir)
 {
     mercs_campaign c={0},read={0};mercs_shell_state *v=calloc(1,sizeof *v),*r=calloc(1,sizeof *r);
-    char e[384]={0},title[256],path[4224],token[34]={0};FILE *f;int ch;int32_t funds;
+    char e[384]={0},title[256],path[4224],ref[4224],token[34]={0};
+    FILE *f;int ch;int32_t funds;
+    mercs_launch_lock *deployment=NULL,*competing=NULL;
+    struct stat st;
     assert(v&&r);check(mercs_campaign_new(a,1,"STORE","TEST UNIT",&c,v,e,sizeof e),e);
     strcpy((char *)mercs_save_header_edit(c.document)+2,"BEFORE FIRST CONTRACT");funds=v->funds;
     check(mercs_store_write(dir,8,&c,v,e,sizeof e),e);
@@ -312,7 +316,25 @@ static void check_store_failure(prj_archive *a,const char *dir)
     assert(mercs_store_write(dir,8,&c,v,e,sizeof e));
     check(mercs_store_read(dir,8,a,&read,r,e,sizeof e),e);assert(r->funds==funds);
     assert(!memcmp(r->news_raw,v->news_raw,sizeof r->news_raw));
-    snprintf(path,sizeof path,"%s/SLOT8.REF",dir);f=fopen(path,"rb");assert(f);
+    snprintf(ref,sizeof ref,"%s/SLOT8.REF",dir);f=fopen(ref,"rb");assert(f);
+    assert(fread(token,1,33,f)==33&&!fclose(f));token[32]=0;
+    snprintf(path,sizeof path,"%s/%s/NATIVE.DAT",dir,token);
+    check(mercs_store_write(dir,8,&read,r,e,sizeof e),e);
+    assert(stat(path,&st));
+    assert(!mercs_store_title(dir,8,title,sizeof title)&&!strcmp(title,"BEFORE FIRST CONTRACT"));
+    assert(mercs_career_lock_acquire(dir,&deployment,e,sizeof e)==MERCS_LOCK_OK);
+    check(mercs_store_write_deployment(dir,-1,&read,r,NULL,0,deployment,e,sizeof e),e);
+    assert(mercs_career_lock_acquire(dir,&competing,e,sizeof e)==MERCS_LOCK_BUSY&&!competing);
+    assert(mercs_store_write(dir,-1,&read,r,e,sizeof e));
+    check(mercs_store_write(dir,7,&read,r,e,sizeof e),e);
+    snprintf(path,sizeof path,"%s/SLOT7.REF",dir);f=fopen(path,"rb");assert(f);
+    assert(fread(token,1,33,f)==33&&!fclose(f));token[32]=0;
+    snprintf(path,sizeof path,"%s/%s/MANAGED",dir,token);assert(!remove(path));
+    check(mercs_store_write(dir,7,&read,r,e,sizeof e),e);
+    snprintf(path,sizeof path,"%s/%s/NATIVE.DAT",dir,token);assert(!stat(path,&st));
+    assert(!mercs_store_title(dir,-1,title,sizeof title)&&!strcmp(title,"BEFORE FIRST CONTRACT"));
+    mercs_launch_lock_release(deployment);
+    f=fopen(ref,"rb");assert(f);
     assert(fread(token,1,33,f)==33&&!fclose(f));token[32]=0;
     snprintf(path,sizeof path,"%s/%s/NATIVE.DAT",dir,token);f=fopen(path,"r+b");assert(f);
     assert(!fseek(f,700,SEEK_SET));ch=fgetc(f);assert(ch!=EOF&&!fseek(f,700,SEEK_SET));
@@ -320,12 +342,35 @@ static void check_store_failure(prj_archive *a,const char *dir)
     assert(mercs_store_title(dir,8,title,sizeof title)==-1&&title[0]==0);
     mercs_campaign_free(&read);mercs_campaign_free(&c);free(v);free(r);
 }
+static void check_salvage_receipt(prj_archive *a,const char *dir)
+{
+    mercs_campaign career={0},resumed={0};
+    mercs_shell_state *view=calloc(1,sizeof *view);
+    mercs_shell_state *loaded=calloc(1,sizeof *loaded);
+    char error[384]={0};
+    assert(view&&loaded);
+    check(mercs_campaign_new(a,1,"SALVAGE","TEST UNIT",&career,view,error,sizeof error),error);
+    check(mercs_shell_mission_load(a,"OUT3CAM1",view->pilot,&view->missions[2],error,sizeof error),error);
+    check(mercs_campaign_accept(a,&career,view,2,error,sizeof error),error);
+    controlled_return(view,2,2,0);
+    check(mercs_campaign_return(&career,view,error,sizeof error),error);
+    check(mercs_campaign_enter_debrief(a,&career,view,error,sizeof error),error);
+    assert(!career.salvage_accepted);
+    career.salvage_accepted=1;
+    check(mercs_store_write(dir,7,&career,view,error,sizeof error),error);
+    check(mercs_store_read(dir,7,a,&resumed,loaded,error,sizeof error),error);
+    assert(resumed.salvage_accepted&&resumed.phase==MERCS_CAMPAIGN_DEBRIEF);
+    check(mercs_campaign_continue(a,&resumed,loaded,error,sizeof error),error);
+    assert(!resumed.salvage_accepted);
+    mercs_campaign_free(&career);mercs_campaign_free(&resumed);free(view);free(loaded);
+}
+
 int main(int argc,char **argv)
 {
     prj_archive *a;char e[384],dir[4096];
     if(argc!=3){fprintf(stderr,"usage: %s MW2.PRJ PRIVATE_OVERLAY\n",argv[0]);return 2;}
     a=prj_open(argv[1],e,sizeof e);assert(a);check(mercs_store_directory(argv[2],dir,sizeof dir),"private save directory");
     check_regular(a,dir);check_failed_bet1(a);check_training(a);check_reference_identity(a);check_late_failure(a);check_gates(a,dir);
-    check_loss(a,1,2);check_loss(a,1,4);check_loss(a,0,2);check_loss(a,0,4);check_corruption(a,dir);check_store_failure(a,dir);
+    check_loss(a,1,2);check_loss(a,1,4);check_loss(a,0,2);check_loss(a,0,4);check_corruption(a,dir);check_store_failure(a,dir);check_salvage_receipt(a,dir);
     prj_close(a);puts("PASS: regular settlement/reload; training chain/terminal cleanup/boarding/MCC missions; identity pairing; four loss branches; bankruptcy/wealth/no-mech gates; rollback, canonical metadata, corrupt slots, and once-only checks");return 0;
 }

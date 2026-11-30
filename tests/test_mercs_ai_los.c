@@ -131,6 +131,67 @@ static void destroy(fixture *f)
     mech3d_free(&f->world);free(s);free(f);
 }
 
+/* Use the authored sleeping Hunchback in GRA1. A volley can fly by the
+ * selected target without registering an attack. A later impact wakes it
+ * even though the player released the trigger before the hit. */
+static int check_wake_on_impact(prj_archive *a, int dos)
+{
+    world_actor *actors = NULL;
+    msim *s = calloc(1, sizeof *s);
+    int count = 0, target = -1, setup = 0, passed = 0, stayed_asleep = 0, woke_on_hit = 0;
+    float hull[4], from[3], to[3];
+    const mech3d *model;
+    msim_dos_int = ai_dos_int = dos;
+    combat_set_weapon_profile(dos ? COMBAT_PROFILE_DOS : COMBAT_PROFILE_RETAIL);
+    if (!s || world3d_actors(a, "GRA1SCN1", &actors, &count) ||
+        msim_init(s, a, "GRA1SCN1", actors, count)) goto done;
+    for (int i = 0; i < count; i++)
+        if (!strcmp(actors[i].skel, "HNCHBACK")) target = i;
+    if (target < 0 || !s->armed[target]) goto done;
+    s->player_online_at = 0;
+    s->player_unit.weapon_count = 0; /* supply the projectile paths directly */
+    msim_step(s, 33);
+    if (!s->powered_down[target] || s->minds[target].state != AI_REST) goto done;
+    model = msim_unit_hull(s, target);
+    for (int i = 0; i < model->part_count; i++) {
+        const mech3d_part *part = &model->parts[i];
+        if (part->group == 3 && part->objl && !part->hidden && piece_sphere(part, hull)) {
+            setup = 1;
+            break;
+        }
+    }
+    if (!setup) goto done;
+
+    s->player_target = target;
+    s->player_attacks = 1;
+    from[0] = to[0] = hull[0] + 3000.0f;
+    from[1] = to[1] = hull[1];
+    from[2] = hull[2] - 6000.0f; to[2] = hull[2];
+    spawn_shot_h(s, 37, -1, from, to, 0, -2);
+    msim_step(s, 33); /* process the trigger while the shot is still in flight */
+    for (int i = 0; i < 36 && s->shot_count; i++) {
+        combat_step(s, 0.033f);
+        if (s->shot_count && s->shots[0].z > hull[2]) passed = 1;
+    }
+    stayed_asleep = passed && s->hits == 0 && s->player_victim == -1 && s->ai_focus[target] == -2 &&
+                    s->powered_down[target] && s->minds[target].state == AI_REST;
+
+    s->player_attacks = 0;
+    from[0] = to[0] = hull[0];
+    spawn_shot_h(s, 37, -1, from, to, 0, -2);
+    for (int i = 0; i < 36 && s->shot_count && s->player_victim < 0; i++) combat_step(s, 0.033f);
+    msim_step(s, 33);
+    woke_on_hit = s->player_victim == target && s->ai_focus[target] == -1 &&
+                  !s->powered_down[target] && s->minds[target].targets_player;
+done:
+    printf("%s{\"dos\":%d,\"fixture\":%d,\"flyby\":%d,\"stayed_asleep_on_miss\":%d,\"woke_on_hit\":%d}",
+           dos ? "," : "", dos, setup, passed, stayed_asleep, woke_on_hit);
+    if (s) msim_free(s);
+    world3d_free_actors(actors, count);
+    free(s);
+    return setup && stayed_asleep && woke_on_hit;
+}
+
 int main(int argc,char **argv)
 {
     prj_archive *a;char error[256];int id,fail=0,checks=0;
@@ -213,6 +274,11 @@ int main(int argc,char **argv)
         printf("%s{\"name\":\"%s\",\"expected\":%d,\"actual\":%d,\"rng_unchanged\":%s,\"pass\":%s}",
                id?",":"",names[id],expected[id],got,s->rng==rng?"true":"false",got==expected[id]&&s->rng==rng?"true":"false");
         destroy(f);
+    }
+    printf("],\"wake_on_impact\":[");
+    for (int dos = 0; dos < 2; dos++) {
+        if (!check_wake_on_impact(a, dos)) fail++;
+        checks += 2;
     }
     prj_close(a);printf("\n],\"graded_consumer_cases\":16,\"ungraded_ownership_observations\":0,\"diagnostic_cases\":5,\"checks\":%d,\"failures\":%d,\"pass\":%s}\n",checks,fail,fail?"false":"true");return fail?1:0;
 }

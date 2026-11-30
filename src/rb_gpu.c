@@ -83,6 +83,7 @@ typedef struct { int min, mag, ws, wt; SDL_GPUSampler *s; } rsamp;
 
 static SDL_GPUDevice *g_dev;
 static SDL_Window *g_win;
+static bool g_swapchain_failed, g_submit_failed;
 static int g_backend;
 static SDL_GPUShaderFormat g_fmt;
 static char g_devname[256];
@@ -315,6 +316,7 @@ int rb_init(SDL_Window *win, int pref, int samples, char *err, size_t errn)
     }
     if (!g_dev) return -1;
     g_win = win;
+    g_swapchain_failed = g_submit_failed = false;
 #if SDL_VERSION_ATLEAST(3, 4, 0)
     {   /* the GPU and its driver (SDL 3.4) */
         SDL_PropertiesID dp = SDL_GetGPUDeviceProperties(g_dev);
@@ -612,9 +614,21 @@ static SDL_GPUBuffer *buffer_new(uint32_t size)
     return b;
 }
 
-static void upload_buffer(SDL_GPUBuffer *dst, int inplace, const void *data, uint32_t size)
+static void upload_buffer(SDL_GPUBuffer *dst, int inplace, int repeat, const void *data, uint32_t size)
 {
     rcmd *c;
+    if (repeat && !inplace) {
+        /* During the initial copy pass the last replacement is the only one
+         * a draw can observe. Cycle this buffer once. */
+        for (int i = g_npre - 1; i >= 0; i--) {
+            c = &g_pre[i];
+            if (c->type != C_UPBUF || c->ub != dst) continue;
+            if (size <= c->asize && data) memcpy(g_up + c->aoff, data, size);
+            else c->aoff = (uint32_t)arena_put(&g_up, &g_upn, &g_upcap, data, size, 16);
+            c->asize = size;
+            return;
+        }
+    }
     if (inplace) c = cmd_new(C_UPBUF);
     else {
         g_pre = grow(g_pre, &g_cappre, g_npre + 1, sizeof *g_pre);
@@ -630,7 +644,7 @@ void rb_buf_data(rb_buf h, const void *data, size_t bytes)
 {
     rbuf *b = B(h);
     uint32_t size = (uint32_t)((bytes + 3) & ~(size_t)3);
-    int inplace;
+    int inplace, repeat = 0;
     if (!b || size == 0) return;
     if (!b->b || size > b->cap) {
         uint32_t cap = b->cap ? b->cap : 4096;
@@ -639,15 +653,18 @@ void rb_buf_data(rb_buf h, const void *data, size_t bytes)
         b->b = buffer_new(cap);
         b->cap = cap;
         inplace = 0;
-    } else inplace = b->used == g_serial;
+    } else {
+        inplace = b->used == g_serial;
+        repeat = b->ref == g_serial;
+    }
     b->ref = g_serial;
     if (bytes < size) {   /* (a length not a multiple of 4) */
         uint8_t *tmp = calloc(1, size);
         if (!tmp) return;
         memcpy(tmp, data, bytes);
-        upload_buffer(b->b, inplace, tmp, size);
+        upload_buffer(b->b, inplace, repeat, tmp, size);
         free(tmp);
-    } else upload_buffer(b->b, inplace, data, size);
+    } else upload_buffer(b->b, inplace, repeat, data, size);
 }
 
 /* the zero buffer, at least `bytes` long */
@@ -659,7 +676,7 @@ static SDL_GPUBuffer *zero_buffer(uint32_t bytes)
         release_later(1, g_zero);   /* (a recorded draw may have it) */
         g_zero = buffer_new(cap);
         g_zero_cap = cap;
-        upload_buffer(g_zero, 0, NULL, cap);
+        upload_buffer(g_zero, 0, 0, NULL, cap);
     }
     return g_zero;
 }
@@ -784,7 +801,7 @@ void rb_scissor(int on, int x, int y, int w, int h) { S.sc_on = on; S.sc[0] = x;
 static const struct { int prog, blend, dtest, dwrite, dfunc, bias; float slope, units; int cmask, win, depth; } PREWARM[] = {
     {0,0,1,1,0,0,0,0,15,0,1}, {0,0,1,1,0,0,0,0,15,1,1}, {0,0,1,1,1,0,0,0,15,0,1}, {0,0,1,1,1,0,0,0,15,1,1},
     {0,1,0,0,0,0,0,0,15,0,1}, {0,1,0,0,0,0,0,0,15,1,1}, {0,1,1,0,0,0,0,0,15,0,1}, {0,1,1,0,0,0,0,0,15,1,1},
-    {1,0,0,0,0,0,0,0,15,0,1}, {1,0,0,0,0,0,0,0,15,1,1}, {1,0,1,1,0,0,0,0,15,0,1}, {1,0,1,1,0,0,0,0,15,1,1},
+    {RB_PROG_WORLD,0,0,0,0,0,0,0,15,0,1}, {RB_PROG_WORLD,0,0,0,0,0,0,0,15,1,1}, {1,0,1,1,0,0,0,0,15,0,1}, {1,0,1,1,0,0,0,0,15,1,1},
     {1,0,1,1,1,0,0,0,15,0,1}, {1,0,1,1,1,0,0,0,15,1,1}, {2,1,0,0,0,0,0,0,15,0,1}, {2,1,0,0,0,0,0,0,15,1,1},
     {3,0,1,0,0,0,0,0,15,0,1}, {3,0,1,0,0,0,0,0,15,1,1}, {PROG_CLEAR,0,0,0,0,0,0,0,15,1,1},
     {PROG_CLEAR,0,1,1,2,0,0,0,15 | 16,0,1}, {PROG_CLEAR,0,1,1,2,0,0,0,15 | 16,1,1}};
@@ -1118,10 +1135,16 @@ static void list_reset(void)
     g_serial++;
 }
 
+static void report_gpu_error(const char *operation)
+{
+    fprintf(stderr, "rb: %s (%s): %s: %s\n", rb_backend_name(), rb_device_name(), operation, SDL_GetError());
+    fflush(stderr);
+}
+
 static SDL_GPUCommandBuffer *acquire(void)
 {
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(g_dev);
-    if (!cb) { fprintf(stderr, "rb: command buffer: %s\n", SDL_GetError()); exit(1); }
+    if (!cb) { report_gpu_error("acquire command buffer"); exit(1); }
     return cb;
 }
 
@@ -1134,7 +1157,11 @@ void rb_finish(void)
     exec_list(cb);
     f = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
     list_reset();
-    if (f) { SDL_WaitForGPUFences(g_dev, true, &f, 1); SDL_ReleaseGPUFence(g_dev, f); }
+    if (!f) report_gpu_error("submit GPU work");
+    else {
+        if (!SDL_WaitForGPUFences(g_dev, true, &f, 1)) report_gpu_error("wait for GPU work");
+        SDL_ReleaseGPUFence(g_dev, f);
+    }
 }
 
 void rb_present(void)
@@ -1142,6 +1169,7 @@ void rb_present(void)
     SDL_GPUCommandBuffer *cb;
     SDL_GPUTexture *sc = NULL;
     Uint32 sw = 0, sh = 0;
+    bool submitted;
     static int stats = -1;
     Uint64 t0 = 0, t1 = 0, t2 = 0;
     int ndraw = 0, npass = 0, i;
@@ -1154,7 +1182,15 @@ void rb_present(void)
     cb = acquire();
     exec_list(cb);
     if (stats) t1 = SDL_GetPerformanceCounter();
-    if (g_win && g_win_tex && SDL_WaitAndAcquireGPUSwapchainTexture(cb, g_win, &sc, &sw, &sh) && sc) {
+    if (g_win && g_win_tex) {
+        bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(cb, g_win, &sc, &sw, &sh);
+        if (!acquired) {
+            if (!g_swapchain_failed) report_gpu_error("acquire swapchain texture");
+            sc = NULL;
+        }
+        g_swapchain_failed = !acquired;
+    }
+    if (sc) {
         const rtex *t = &g_tex[g_win_tex];
         if (g_backend == RB_GPU_VULKAN && t->fmt == SDL_GetGPUSwapchainTextureFormat(g_dev, g_win) && (Uint32)t->w == sw && (Uint32)t->h == sh) {
             {   /* the swapchain's format and size: a copy */
@@ -1183,6 +1219,7 @@ void rb_present(void)
         SDL_GPUFence *f;
         t2 = SDL_GetPerformanceCounter();
         f = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
+        submitted = f != NULL;
         if (f) { SDL_WaitForGPUFences(g_dev, true, &f, 1); SDL_ReleaseGPUFence(g_dev, f); }
         {
             const double fr = (double)SDL_GetPerformanceFrequency();
@@ -1190,7 +1227,9 @@ void rb_present(void)
                    g_ncmd, ndraw, npass, g_npipes, (unsigned long)g_upn, (unsigned long)g_stn, 1000.0 * (double)(t1 - t0) / fr,
                    1000.0 * (double)(t2 - t1) / fr, 1000.0 * (double)(SDL_GetPerformanceCounter() - t2) / fr);
         }
-    } else SDL_SubmitGPUCommandBuffer(cb);
+    } else submitted = SDL_SubmitGPUCommandBuffer(cb);
+    if (!submitted && !g_submit_failed) report_gpu_error("submit frame");
+    g_submit_failed = !submitted;
     list_reset();
 }
 

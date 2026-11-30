@@ -52,7 +52,7 @@ static FILE *regular_file(const char *path,int create)
 {
 #ifdef _WIN32
     HANDLE h;BY_HANDLE_FILE_INFORMATION info;int fd;
-    h=CreateFileA(path,create?GENERIC_WRITE:GENERIC_READ,FILE_SHARE_READ,NULL,
+    h=CreateFileA(path,create?GENERIC_WRITE:GENERIC_READ,FILE_SHARE_READ | FILE_SHARE_DELETE,NULL,
                  create?CREATE_NEW:OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     if(h==INVALID_HANDLE_VALUE){DWORD e=GetLastError();errno=e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND?ENOENT:EIO;return NULL;}
     if(!GetFileInformationByHandle(h,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))){CloseHandle(h);errno=EINVAL;return NULL;}
@@ -82,6 +82,7 @@ static int write_new(const char *path,const uint8_t *bytes,size_t n)
     if(!bad&&fsync(fileno(f)))bad=1;
 #endif
     if(fclose(f))bad=1;
+    if(bad)remove(path);
     return bad?-1:0;
 }
 static int read_all(const char *path,size_t limit,uint8_t **out,size_t *length)
@@ -119,6 +120,50 @@ static int token_ok(const uint8_t *p,size_t n)
  for(i=0;i<32;i++)if(!((p[i]>='0'&&p[i]<='9')||(p[i]>='a'&&p[i]<='f')))return 0;
  return 1;}
 
+static int read_reference(const char *path, char token[33])
+{
+    uint8_t *bytes = NULL;
+    size_t size;
+    int rc = read_all(path, 33, &bytes, &size);
+    if (rc) return rc;
+    if (!token_ok(bytes, size)) rc = -1;
+    else { memcpy(token, bytes, 32); token[32] = 0; }
+    free(bytes);
+    return rc;
+}
+
+/* The writer holds the store lock. Only remove files belonging to this
+ * generation, and keep an old generation if another slot still selects it. */
+static void discard_generation(const char *dir, const char *token, const char *payload, int unpublished)
+{
+    char index[32], name[32], path[4096], generation[4096], selected[33];
+    int slot;
+    if (path_join(dir, token, generation, sizeof generation) || !directory(generation)) return;
+    if (!unpublished) {
+        FILE *managed;
+        /* Older builds retained every generation. Preserve that history when
+         * a slot is first rewritten by a build that prunes its own saves. */
+        if (path_join(generation, "MANAGED", path, sizeof path)) return;
+        managed = regular_file(path, 0);
+        if (!managed) return;
+        fclose(managed);
+    }
+    for (slot = -1; slot <= 9; slot++) {
+        slot_names(slot, index, sizeof index, name, sizeof name);
+        if (path_join(dir, index, path, sizeof path) ||
+            (!read_reference(path, selected) && !strcmp(selected, token))) return;
+    }
+    if (!path_join(generation, payload, path, sizeof path)) remove(path);
+    if (!path_join(generation, "NATIVE.DAT", path, sizeof path)) remove(path);
+    if (!path_join(generation, "SALVAGE.DAT", path, sizeof path)) remove(path);
+    if (!path_join(generation, "MANAGED", path, sizeof path)) remove(path);
+#ifdef _WIN32
+    _rmdir(generation);
+#else
+    rmdir(generation);
+#endif
+}
+
 int mercs_store_write(const char *dir,int slot,const mercs_campaign *c,
                        const mercs_shell_state *v,char *e,size_t n)
 {return mercs_store_write_attached(dir,slot,c,v,NULL,0,e,n);}
@@ -127,20 +172,33 @@ int mercs_store_write_attached(const char *dir,int slot,const mercs_campaign *c,
                        const mercs_shell_state *v,const uint8_t *salvage,size_t salvage_size,
                        char *e,size_t n)
 {
-    mercs_launch_lock *lock=NULL;
+    return mercs_store_write_deployment(dir,slot,c,v,salvage,salvage_size,NULL,e,n);
+}
+
+int mercs_store_write_deployment(const char *dir,int slot,const mercs_campaign *c,
+                       const mercs_shell_state *v,const uint8_t *salvage,size_t salvage_size,
+                       const mercs_launch_lock *deployment,char *e,size_t n)
+{
+    mercs_launch_lock *lock=NULL,*career_lock=NULL;
     mercs_campaign snapshot;
     char index[32],payload[32],token[33],generation[4096],path[4096],temp[4096],leaf[80],index_path[4096];
     uint8_t *original=NULL,resume[1024],ref[33];size_t size;
     static uint32_t sequence;
     uint32_t seconds=(uint32_t)time(NULL),fraction,pid;
-    int rc=-1,attempt;
+    char previous[33] = {0};
+    int rc=-1,attempt,created=0,temp_created=0;
     memset(&snapshot,0,sizeof snapshot);if(e&&n)e[0]=0;
     if(!dir||!directory(dir)||slot_names(slot,index,sizeof index,payload,sizeof payload))return fail(e,n,"Invalid save location");
     if(mercs_campaign_clone(c,&snapshot))return fail(e,n,"Out of memory staging saved career");
     if(mercs_campaign_sync(&snapshot,v,e,n))goto done;
     if(mercs_save_encode(snapshot.document,1,&original,&size)||mercs_campaign_encode_resume(&snapshot,v,original,size,resume)){
         fail(e,n,"Cannot encode this career for saving");goto done;}
+    if(slot<0&&!deployment&&mercs_career_lock_acquire(dir,&career_lock,e,n)!=MERCS_LOCK_OK)goto done;
     if(mercs_launch_lock_acquire(dir,&lock,e,n)!=MERCS_LOCK_OK)goto done;
+    if(path_join(dir,index,index_path,sizeof index_path))goto done;
+    /* Keep malformed regular indexes repairable, but refuse other file types. */
+    {FILE *f=regular_file(index_path,0);if(f)fclose(f);else if(errno!=ENOENT)goto done;}
+    if(read_reference(index_path,previous))previous[0]=0;
 #ifdef _WIN32
     {FILETIME t;GetSystemTimeAsFileTime(&t);fraction=t.dwLowDateTime;pid=(uint32_t)_getpid();}
 #else
@@ -149,19 +207,18 @@ int mercs_store_write_attached(const char *dir,int slot,const mercs_campaign *c,
     for(attempt=0;attempt<16;attempt++){
         snprintf(token,sizeof token,"%08x%08x%08x%08x",seconds,fraction,pid,++sequence);
         if(path_join(dir,token,generation,sizeof generation))goto done;
-        if(!mkdir_private(generation))break;
+        if(!mkdir_private(generation)){created=1;break;}
         if(errno!=EEXIST)goto done;
     }
     if(attempt==16)goto done;
     if(path_join(generation,payload,path,sizeof path)||write_new(path,original,size)||
        path_join(generation,"NATIVE.DAT",path,sizeof path)||write_new(path,resume,sizeof resume))goto done;
     if(salvage&&salvage_size&&(path_join(generation,"SALVAGE.DAT",path,sizeof path)||write_new(path,salvage,salvage_size)))goto done;
-    if(sync_dir(generation))goto done;
+    if(path_join(generation,"MANAGED",path,sizeof path)||write_new(path,resume,0)||sync_dir(generation))goto done;
     memcpy(ref,token,32);ref[32]='\n';snprintf(leaf,sizeof leaf,"%s.%s.TMP",index,token);
-    if(path_join(dir,leaf,temp,sizeof temp)||write_new(temp,ref,sizeof ref)||path_join(dir,index,index_path,sizeof index_path))goto done;
-    /* Refuse replacing a symlink/device/directory; absent and regular indexes
-     * are the only supported targets. Generation contents are immutable. */
-    {FILE *f=regular_file(index_path,0);if(f)fclose(f);else if(errno!=ENOENT)goto done;}
+    if(path_join(dir,leaf,temp,sizeof temp))goto done;
+    if(write_new(temp,ref,sizeof ref))goto done;
+    temp_created=1;
 #ifdef _WIN32
     if(!MoveFileExA(temp,index_path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))goto done;
 #else
@@ -169,48 +226,90 @@ int mercs_store_write_attached(const char *dir,int slot,const mercs_campaign *c,
 #endif
     /* Index replacement is the commitment point. Keep the new in-memory state
      * even if this filesystem cannot provide an additional directory flush. */
-    (void)sync_dir(dir);rc=0;
+    rc=0;
+    if(!sync_dir(dir)&&previous[0])discard_generation(dir,previous,payload,0);
 done:
-    if(rc&&(!e||!n||!e[0]))fail(e,n,"Could not finish saving the career; the previous save remains selected");
-    mercs_launch_lock_release(lock);free(original);mercs_campaign_free(&snapshot);return rc;
+    if(rc){
+        if(temp_created)remove(temp);
+        if(created)discard_generation(dir,token,payload,1);
+        if(!e||!n||!e[0])fail(e,n,"Could not finish saving the career; the previous save remains selected");
+    }
+    mercs_launch_lock_release(lock);mercs_launch_lock_release(career_lock);
+    free(original);mercs_campaign_free(&snapshot);return rc;
+}
+
+static int read_generation_attached(const char *dir,int slot,uint8_t **original,size_t *size,
+                                    uint8_t **resume,size_t *rsize,uint8_t *salvage,
+                                    size_t capacity,size_t *salvage_size)
+{
+    char index[32],payload[32],refpath[4096],path[4096],generation[4096],token[33],latest[33];
+    if(salvage&&!salvage_size)return -1;
+    if(salvage_size)*salvage_size=0;
+    if(!dir||!directory(dir)||slot_names(slot,index,sizeof index,payload,sizeof payload)||
+       path_join(dir,index,refpath,sizeof refpath))return -1;
+    for(int attempt=0;attempt<8;attempt++){
+        uint8_t *bytes=NULL;
+        size_t length=0;
+        int rc=read_reference(refpath,token);
+        if(rc)return rc;
+        if(!path_join(dir,token,generation,sizeof generation)&&directory(generation)&&
+           !path_join(generation,payload,path,sizeof path)&&!read_all(path,MERCS_SAVE_MAX_BYTES,original,size)&&
+           !path_join(generation,"NATIVE.DAT",path,sizeof path)&&!read_all(path,1024,resume,rsize)){
+            if(!salvage)return 0;
+            if(!path_join(generation,"SALVAGE.DAT",path,sizeof path)){
+                rc=read_all(path,capacity,&bytes,&length);
+                if(!rc){
+                    memcpy(salvage,bytes,length);
+                    *salvage_size=length;
+                    free(bytes);
+                    return 0;
+                }
+                /* A missing attachment is normal only while this index still
+                 * points to the generation whose payload we just read. */
+                if(rc==1&&!read_reference(refpath,latest)&&!strcmp(token,latest))return 0;
+            }
+        }
+        free(*original);*original=NULL;
+        free(*resume);*resume=NULL;
+        /* The writer may have retired our generation during this read. */
+        if(read_reference(refpath,latest)||!strcmp(token,latest))return -1;
+    }
+    return -1;
 }
 
 static int read_generation(const char *dir,int slot,uint8_t **original,size_t *size,uint8_t **resume,size_t *rsize)
 {
-    char index[32],payload[32],path[4096],generation[4096],token[33];uint8_t *ref=NULL;size_t n;int rc;
-    if(!dir||!directory(dir)||slot_names(slot,index,sizeof index,payload,sizeof payload)||path_join(dir,index,path,sizeof path))return -1;
-    rc=read_all(path,33,&ref,&n);if(rc)return rc;
-    if(!token_ok(ref,n)){free(ref);return -1;}memcpy(token,ref,32);token[32]=0;free(ref);
-    if(path_join(dir,token,generation,sizeof generation)||!directory(generation)||
-       path_join(generation,payload,path,sizeof path))return -1;
-    if(read_all(path,MERCS_SAVE_MAX_BYTES,original,size))return -1;
-    if(path_join(generation,"NATIVE.DAT",path,sizeof path)||read_all(path,1024,resume,rsize)){
-        free(*original);*original=NULL;return -1;}
-    return 0;
+    return read_generation_attached(dir,slot,original,size,resume,rsize,NULL,0,NULL);
 }
-int mercs_store_read(const char *dir,int slot,prj_archive *a,mercs_campaign *c,
-                      mercs_shell_state *v,char *e,size_t n)
+
+int mercs_store_read_attached(const char *dir,int slot,prj_archive *a,mercs_campaign *c,
+                      mercs_shell_state *v,uint8_t *salvage,size_t capacity,size_t *salvage_size,
+                      char *e,size_t n)
 {
     uint8_t *original=NULL,*resume=NULL;size_t size,rsize;int rc;
-    rc=read_generation(dir,slot,&original,&size,&resume,&rsize);
+    rc=read_generation_attached(dir,slot,&original,&size,&resume,&rsize,salvage,capacity,salvage_size);
     if(rc<0)return fail(e,n,"The selected saved career is incomplete or invalid");
     if(rc==1)return 1;
     rc=mercs_campaign_decode_resume(a,original,size,resume,rsize,c,v,e,n);
     free(original);free(resume);return rc;
 }
+
+int mercs_store_read(const char *dir,int slot,prj_archive *a,mercs_campaign *c,
+                      mercs_shell_state *v,char *e,size_t n)
+{
+    return mercs_store_read_attached(dir,slot,a,c,v,NULL,0,NULL,e,n);
+}
+
 int mercs_store_read_salvage(const char *dir,int slot,uint8_t *out,size_t capacity,size_t *size)
 {
-    char index[32],payload[32],path[4096],generation[4096];uint8_t *ref=NULL,*bytes=NULL;size_t n;int rc;
-    if(size)*size=0;
-    if(!out||!size||!dir||!directory(dir)||slot_names(slot,index,sizeof index,payload,sizeof payload)||
-       path_join(dir,index,path,sizeof path))return -1;
-    rc=read_all(path,33,&ref,&n);if(rc)return rc;
-    if(!token_ok(ref,n)){free(ref);return -1;}ref[32]=0;
-    rc=path_join(dir,(const char *)ref,generation,sizeof generation);free(ref);
-    if(rc||!directory(generation)||path_join(generation,"SALVAGE.DAT",path,sizeof path))return -1;
-    rc=read_all(path,capacity,&bytes,&n);if(rc)return rc;
-    memcpy(out,bytes,n);*size=n;free(bytes);return 0;
+    uint8_t *original=NULL,*resume=NULL;
+    size_t length,rsize;
+    if(!out||!size)return -1;
+    int rc=read_generation_attached(dir,slot,&original,&length,&resume,&rsize,out,capacity,size);
+    free(original);free(resume);
+    return rc?rc:*size?0:1;
 }
+
 int mercs_store_title(const char *dir,int slot,char *out,size_t capacity)
 {
     uint8_t *original=NULL,*resume=NULL;size_t size,rsize;mercs_save_state *d=NULL;int rc;

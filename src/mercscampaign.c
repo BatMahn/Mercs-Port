@@ -28,7 +28,7 @@ static int token_ok(const char *s)
 /* Optional MRCSRES2 extension. Each cached RAN preview has its own seed
  * and generation year, including offers not yet accepted. A zero seed is
  * valid; the marker distinguishes it from an older continuation record. */
-enum { RESUME_PREVIEWS_OFFSET=532, RESUME_PREVIEWS_BYTES=84 };
+enum { RESUME_PREVIEWS_OFFSET=532, RESUME_PREVIEWS_BYTES=84, RESUME_SALVAGE_OFFSET=616 };
 static int scene_equal(const uint8_t *saved,const char *name)
 {
     char scene[17];size_t len;
@@ -324,7 +324,7 @@ static int return_inplace(mercs_campaign *c,mercs_shell_state *v,char *e,size_t 
         return fail(e,n,"Mission return does not match the accepted deployment");
     if(sync_inplace(c,v,e,n)||mercs_debrief_enter(v->mode,0,&v->last_car,&c->entry))return -1;
     mercs_save_header_edit(c->document)[0x23b7]=0;
-    c->phase=MERCS_CAMPAIGN_RETURN;c->launch_token[0]=c->launch_edition[0]=0;return 0;
+    c->phase=MERCS_CAMPAIGN_RETURN;c->salvage_accepted=0;c->launch_token[0]=c->launch_edition[0]=0;return 0;
 }
 
 static int select_salvage(mercs_campaign *c,char *e,size_t n)
@@ -561,7 +561,8 @@ int mercs_campaign_continue(prj_archive *a,mercs_campaign *c,mercs_shell_state *
 {
     mercs_campaign next;mercs_shell_state *view;int rc;
     if(stage(c,v,&next,&view,e,n))return -1;
-    rc=continue_inplace(a,&next,view,e,n);if(!rc)commit(c,v,&next,view);
+    rc=continue_inplace(a,&next,view,e,n);
+    if(!rc){next.salvage_accepted=0;commit(c,v,&next,view);}
     mercs_campaign_free(&next);free(view);return rc;
 }
 
@@ -602,6 +603,7 @@ static int context_valid(const mercs_campaign *c,const mercs_shell_state *v)
     if(c->phase==MERCS_CAMPAIGN_RETURN||c->phase==MERCS_CAMPAIGN_DEBRIEF){
         if(!c->active||!v->last_return_valid||v->last_return_mission!=c->accepted)return 0;
     }else if(c->phase!=MERCS_CAMPAIGN_ENDED&&v->last_return_valid)return 0;
+    if(c->salvage_accepted&&(c->salvage_accepted!=1||c->phase!=MERCS_CAMPAIGN_DEBRIEF))return 0;
     if(c->phase==MERCS_CAMPAIGN_DEPLOYED){
         if(!c->active||v->owned_index<0||!c->launch_token[0]||
            (strcmp(c->launch_edition,"dos")&&strcmp(c->launch_edition,"direct3d")&&strcmp(c->launch_edition,"3dfx"))||
@@ -637,6 +639,7 @@ int mercs_campaign_encode_resume(const mercs_campaign *c,const mercs_shell_state
         p32(out+RESUME_PREVIEWS_OFFSET+4+i*8,v->missions[i].procedural_seed);
         p32(out+RESUME_PREVIEWS_OFFSET+8+i*8,(uint32_t)v->missions[i].procedural_year);
     }
+    p32(out+RESUME_SALVAGE_OFFSET,(uint32_t)c->salvage_accepted);
     p32(out+1020,mercs_campaign_crc(out,1020));memcpy(destination,out,sizeof out);return 0;
 }
 
@@ -656,6 +659,7 @@ int mercs_campaign_decode_resume(prj_archive *a,const uint8_t *original,size_t s
     if(mercs_save_decode(original,size,&c.document)){fail(e,n,"Invalid original DOS career file");goto bad;}
     c.phase=(int32_t)u32(r+16);c.rng_state=u32(r+20);c.accepted=(int32_t)u32(r+24);c.selected=(int32_t)u32(r+28);
     c.resume_page=(int32_t)u32(r+32);c.active=(int32_t)u32(r+36);count=u32(r+40);
+    c.salvage_accepted=(int32_t)u32(r+RESUME_SALVAGE_OFFSET);
     c.procedural_year=(int32_t)u32(r+520);
     c.procedural_seed=u32(r+524);c.procedural_seed_override=(int32_t)u32(r+528);
     if(count>MERCS_SHELL_MAX_MISSIONS||u32(r+44)>1){fail(e,n,"Invalid saved continuation state");goto bad;}

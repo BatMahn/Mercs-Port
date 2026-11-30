@@ -13,6 +13,7 @@ enum { MERCS_CAMPAIGN_READY, MERCS_CAMPAIGN_DEPLOYED,
 typedef struct {
     mercs_save_state *document;
     int phase, active, accepted, selected, resume_page;
+    int salvage_accepted;           /* native receipt for the current debrief */
     uint32_t rng_state;
     int procedural_year;            /* year used by the accepted RMG preview */
     uint32_t procedural_seed;       /* standalone original restore history seed */

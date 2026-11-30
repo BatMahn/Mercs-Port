@@ -1,6 +1,7 @@
 #ifndef MERCS_STORE_H
 #define MERCS_STORE_H
 #include "mercscampaign.h"
+#include "mercslock.h"
 
 /* Each generation contains genuine DOS SHELLMER/mersave bytes and a separate
  * native resume companion. Only the small slot index is atomically replaced;
@@ -16,6 +17,14 @@ int mercs_store_write_attached(const char *directory,int slot,
                        const mercs_campaign *campaign,const mercs_shell_state *view,
                        const uint8_t *salvage,size_t salvage_size,
                        char *error,size_t error_size);
+/* The caller may supply the career lock it already holds during deployment. */
+int mercs_store_write_deployment(const char *directory,int slot,const mercs_campaign *campaign,
+                       const mercs_shell_state *view,const uint8_t *salvage,size_t salvage_size,
+                       const mercs_launch_lock *deployment,char *error,size_t error_size);
+/* Read the career and optional salvage from one generation. */
+int mercs_store_read_attached(const char *directory,int slot,prj_archive *archive,
+                      mercs_campaign *campaign,mercs_shell_state *view,uint8_t *salvage,
+                      size_t capacity,size_t *salvage_size,char *error,size_t error_size);
 /* The selected generation's attachment: 1 none, 0 read, -1 invalid. */
 int mercs_store_read_salvage(const char *directory,int slot,uint8_t *out,size_t capacity,size_t *size);
 /* slot -1 is the working career; slots0..9 are the original ten user slots.

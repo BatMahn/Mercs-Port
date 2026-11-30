@@ -1,5 +1,17 @@
 # Mercenaries development history
 
+## v1.2.37: Career recovery, combat and cockpit fixes — 2026-11-30
+
+- Failed Load and Continue operations preserve the active career, its generated mission and its salvage. The working
+  career is locked across game looks during deployment and recovery. New saves retire superseded generations created
+  by this version and preserve older save history.
+- Accepting the OUT3 Kodiak writes a receipt with the debrief so resuming that save cannot offer the same salvage again.
+- Player fire registers an attacker when the projectile hits. GRA1's sleeping Hunchback stays powered down through
+  a missed volley and wakes on impact. OUT4's visible DropShip hull can now be targeted and hit away from its center.
+- The cockpit pans and tilts smoothly. The DOS horizon uses the general world shader, redundant buffer uploads are
+  combined before draws, and GPU submission failures identify the backend and device in the mission log.
+- Settings are replaced atomically. Shell buttons cancel their press on focus loss and track the cursor after movies.
+
 ## v1.2.36: DOS shot and explosion lights; OUT4's DropShip in place — 2026-11-22
 
 - **Shots and explosions light the scene in the DOS look,** as MW2.EXE's point-light list does (head 0xb411c, slots

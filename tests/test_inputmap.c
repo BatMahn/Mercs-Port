@@ -65,7 +65,7 @@ int main(int argc, char **argv){ inputmap m; char a[1100], b[1100]; snprintf(a, 
  }
  {   /* a WASD set: GAMEKEY.MAP's w / a / s moved off (a key does only what its line says), INPUT.MAP drives with W A S D */
    inputmap g;
-   const Uint8 *k2 = ks;
+   const bool *k2 = ks;
    parse_str(&g, "TOGGLE_AUTOPILOT p\nSHUTDOWN_MECH ctrl+d\nSTARTUP_MECH CTRL+s\nENHANCED_VISION v\nTOGGLE_MASC ctrl+v\n",
              "throttle_plus {\n+ keyboard W\n}\nthrottle_minus {\n+ keyboard S\n}\nlegs_pan_minus {\n+ keyboard A\n}\nlegs_pan_plus {\n+ keyboard D\n}\n"
              "torso_pan {\n+ mouse Left/Right\n}\nweapon_fire {\n+ mouse LeftBtn\n}\n");

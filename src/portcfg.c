@@ -1,5 +1,6 @@
 #include "portcfg.h"
 #include "prj.h"
+#include "mercsfile.h"
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wformat-truncation"   /* paths are bounded by PORTCFG_PATH by design */
 #endif
@@ -169,14 +170,9 @@ int portcfg_load(const char *unused, portcfg *c)
     return 0;
 }
 
-int portcfg_save(const char *unused, const portcfg *c)
+static int write_settings(FILE *f, const void *context)
 {
-    char dir[PORTCFG_PATH], *slash;
-    FILE *f;
-    (void)unused;
-    snprintf(dir, sizeof dir, "%s", portcfg_file());
-    if ((slash = strrchr(dir, '/'))) { *slash = 0; mkdirs(dir); }
-    if (!(f = fopen(portcfg_file(), "w"))) return -1;
+    const portcfg *c = context;
     fprintf(f, "# MechWarrior 2: Mercenaries port settings (see portcfg.h). Paths left out are taken from the game folder.\n");
     if (c->game[0]) fprintf(f, "game=%s\n", c->game);
 #define OPT(k) if (c->k[0] && !c->game[0]) fprintf(f, #k "=%s\n", c->k)
@@ -198,8 +194,36 @@ int portcfg_save(const char *unused, const portcfg *c)
     fprintf(f, "videos=%s\n", PORTCFG_VID_NAME[c->videos >= 0 && c->videos < PORTCFG_VID_COUNT ? c->videos : PORTCFG_VID_ORIGINAL]);
     fprintf(f, "video_fit=%s\n", PORTCFG_FIT_NAME[c->video_fit >= 0 && c->video_fit < PORTCFG_FIT_COUNT ? c->video_fit : PORTCFG_FIT_43]);
     fprintf(f, "salvage=%s\n", PORTCFG_SALVAGE_NAME[c->salvage >= 0 && c->salvage < PORTCFG_SALVAGE_COUNT ? c->salvage : PORTCFG_SALVAGE_AUTO]);
-    fclose(f);
-    return 0;
+    return ferror(f) != 0;
+}
+
+int portcfg_save(const char *unused, const portcfg *c)
+{
+    char dir[PORTCFG_PATH], *slash;
+    const char *path = portcfg_file();
+    struct stat st;
+    (void)unused;
+    snprintf(dir, sizeof dir, "%s", path);
+    if ((slash = strrchr(dir, '/')) && slash != dir) { *slash = 0; mkdirs(dir); }
+#ifndef _WIN32
+    /* Preserve an existing regular settings file reached through a symlink. */
+    if (!lstat(path, &st) && S_ISLNK(st.st_mode)) {
+        char *resolved = realpath(path, NULL);
+        int rc, error;
+        if (!resolved) return -1;
+        if (stat(resolved, &st)) rc = -1;
+        else if (!S_ISREG(st.st_mode)) { errno = EINVAL; rc = -1; }
+        else rc = mercs_replace_file(resolved, write_settings, c);
+        error = errno;
+        free(resolved);
+        errno = error;
+        return rc;
+    }
+#endif
+    if (!stat(path, &st)) {
+        if (!S_ISREG(st.st_mode)) { errno = EINVAL; return -1; }
+    } else if (errno != ENOENT) return -1;
+    return mercs_replace_file(path, write_settings, c);
 }
 
 /* The MW2 Titanium archive contains Mercenaries scene names too. A familiar
