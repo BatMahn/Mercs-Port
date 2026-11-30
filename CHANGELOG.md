@@ -1,5 +1,12 @@
 # Mercenaries development history
 
+## v1.2.38: Office tower windows — 2026-11-30
+
+- Fixed disappearing window bands on the office tower. The renderer measures each window corner against the wall
+  before applying depth bias, which keeps slightly tilted bands visible as the camera moves. The original tower
+  passed five DOS-look Vulkan regression checks at distances of 90 to 650 m.
+  [Issue #22](https://github.com/BatMahn/Mercs-Port/issues/22)
+
 ## v1.2.37: Career recovery, combat and cockpit fixes — 2026-11-30
 
 - Failed Load and Continue operations preserve the active career, its generated mission and its salvage. The working
