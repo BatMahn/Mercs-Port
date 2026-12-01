@@ -91,6 +91,10 @@ static void archive_scenes(const char *path)
 int main(int argc,char **argv)
 {
     int n=original_math();ordered_includes();nested_blocks();
+    /* Player object +0x60 at the original DOS compass reader (0x405cb). */
+    assert(bwd_dos_spawn_heading(0) == 0);
+    assert(bwd_dos_spawn_heading(35 * 65536) == 0x22fffc);  /* BET1 */
+    assert(bwd_dos_spawn_heading(130 * 65536) == 0x81fffd); /* TRA1 */
     if(argc>1)archive_scenes(argv[1]);
     printf("PASS %d executed-original DOS/Windows block matrices and NAVP positions; pending, nested, repeated includes, block scope, raw heading and cycle guards\n",n);return 0;
 }

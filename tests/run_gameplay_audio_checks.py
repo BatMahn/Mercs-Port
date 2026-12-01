@@ -20,12 +20,42 @@ INPUT = ('zoom_factor_plus {\n+ keyboard Z\n}\n'
          'weapon_cycle {\n+ keyboard W\n}\n')
 CASES = (
     ('modes', 8, '5-6:z', '0.5:l,1:l,1.5:l,2:l,2.5:f3,3:f3,4:f11,4.5:f11,6.5:ctrl+z'),
-    ('ammo-power', 9, '0.7-0.8:w,1.7-1.8:w,2.7-2.8:w',
-     '1:k,2:k,3:s,3.2:k,3.5:s,6:k,6.5:k'),
+    ('ammo-power', 9, '0.7-0.8:w,1.7-1.8:w',
+     '1:k,3:s,3.2:k,3.5:s,6:k,6.5:k'),
     ('eject', 4, '', '1:ctrl+alt+e'),
 )
 NAMES = {149:'IREDMODE',167:'JETTISON',214:'MECBEJXX',240:'MECHUDON',
          253:'MECOMBEP',263:'MECSHTD1',268:'MECTURX2',347:'VIEWZOOM'}
+
+
+def lowercase_training_voice(game, binary, prepare, out):
+    with tempfile.TemporaryDirectory(prefix='mercs-training-audio-') as tmp:
+        base = Path(tmp)
+        folder = fixture(base, game)
+        cd = folder / 'cd'
+        cd.unlink()
+        (cd / 'keating').mkdir(parents=True)
+        for child in (game / 'cd').iterdir():
+            if child.name != 'KEATING':
+                (cd / child.name).symlink_to(child)
+        for child in (game / 'cd/KEATING').iterdir():
+            (cd / 'keating' / child.name.lower()).symlink_to(child)
+        overlay = folder / 'install/retail'
+        overlay.mkdir()
+        env = environment(base)
+        checked([prepare, game / 'cd/MERCS/MW2.PRJ', overlay, 'dos', 'prepare'], env)
+        snd, dif = records(True)
+        (overlay / 'MW2SND.CFG').write_bytes(snd)
+        (overlay / 'MW2DIF.CFG').write_bytes(dif)
+        env.update(MERCS_NO_STARTUP='1', MERCS_SIZE='320x240', MERCS_SFX_LOG='1',
+                   MERCS_SFX_SIMCLOCK='1', MERCS_STATE_DUMP='/0.5',
+                   MERCS_AUTOPILOT=f'12,0,0,0,{base}/capture.ppm,1')
+        log = checked([binary, folder, '--mission', 'TRA1SCN1', '--edition', 'dos'], env)
+        (out / 'dos-lowercase-keating.log').write_text(log)
+        lines = re.findall(r'SFXLOG ([\d.]+) pcm (\d+) vol 1\.00 voice', log)
+        assert [int(n) for _, n in lines[:2]] == [34816, 240640], lines
+        assert float(lines[1][0]) - float(lines[0][0]) >= 34816 / 11025, lines
+        return True
 
 
 def main():
@@ -85,11 +115,12 @@ def main():
                                            records={i:metadata[i] for i in expected},state_samples=len(states),
                                            final_state=states[-1],log_sha256=sha(logfile)))
                 print(ed,tag,'submitted',dict(submitted),'accepted',dict(accepted),flush=True)
+    report['lowercase_training_voice'] = lowercase_training_voice(game, binary, prepare, out)
     assert report['binary_sha256']==sha(binary) and report['prepare_sha256']==sha(prepare)
     assert report['archive_sha256']=={e:sha(p) for e,p in archives.items()}
     report['passed']=report['protected_inputs_unchanged']=True
     (out/'results.json').write_text(json.dumps(report,indent=2)+'\n')
-    print('PASS: nine native gameplay input/mixer captures; original archives unchanged.')
+    print('PASS: nine native gameplay input/mixer captures plus lowercase training speech; original archives unchanged.')
 
 
 if __name__=='__main__': main()

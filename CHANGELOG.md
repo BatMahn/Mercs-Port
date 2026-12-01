@@ -1,5 +1,17 @@
 # Mercenaries development history
 
+## v1.2.39 — DOS rendering, movement and controls — 2026-11-30
+
+- Improved DOS texture clipping, texture repeats and flat lighting. Textured surfaces now use all 16 LUMA rows.
+  In external-view comparisons, the share of playfield pixels with a color channel more than 32 levels off
+  fell from 48.2% to 11.5% in REC1 and from 70.3% to 23.1% in REC2.
+- Matched the DOS spawn heading used by the compass and the far-plane rejection of world polygons. Looping
+  scene paths now preserve their position after crossing multiple laps in one update.
+- Improved DOS AI turning and the TRA1 instructor's route. Falling mechs follow the DOS collision rules during
+  power-up, and the cockpit camera follows the mech through falls and directional jet movement.
+- Held gameplay controls stay frozen in Pause and the Escape menu. Training speech plays from disc copies with
+  lowercase file and folder names.
+
 ## v1.2.38: Office tower windows — 2026-11-30
 
 - Fixed disappearing window bands on the office tower. The renderer measures each window corner against the wall

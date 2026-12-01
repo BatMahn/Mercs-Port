@@ -98,6 +98,7 @@ def main():
         run("test_mercs_prj_checksum", archive, glide_archive,
             titanium_archive, game / "titanium/8bit/MW2.PRJ")
         run("test_mercs_bwdplace", archive)
+        run("test_mercs_world_paths", archive)
         run("test_mercs_rmg", archive, game / "cd", private("rmg"))
         run("test_mercs_instant", archive, game / "cd", private("instant"))
 

@@ -22,6 +22,9 @@ int32_t bwd_angle_sin(int32_t angle_q16);
 int32_t bwd_angle_asin(int32_t sine_q29);
 /* Original interpolated atan2, returning signed Q16 degrees. */
 int32_t bwd_angle_atan2(int32_t y, int32_t x);
+/* DOS player spawn yaw after its authored Q16 angle passes through the
+ * rotation matrix and back to a signed Q16 angle. */
+int32_t bwd_dos_spawn_heading(int32_t heading_q16);
 /* Original order-0 matrix extraction, including the near-vertical branch. */
 void bwd_transform_angles(const bwd_transform *matrix, int32_t angles[3]);
 /* Controller matrix order 1 (pitch, then twist; zero roll), as selected by

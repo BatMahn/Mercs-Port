@@ -1376,6 +1376,31 @@ static float wrap180(float a);
 static int los_blocked(const msim *s, float x0, float y0, float z0, float x1, float y1, float z1);
 static int ai_fire_clear(msim *s, int self, int who, const float from[3], const float target[3], int *reason);
 static void avoid_obstacles(msim *s, int i, ai_mind *m, float goal_bearing, float dt);
+
+/* Mercs DOS 0x32684 reads the old drive speed before the movement servos
+ * run. An AI mech with zero integer km/h has no ground turn demand. */
+static int32_t dos_ai_leg_demand(float turn, float speed)
+{
+    int kmh = (int32_t)(speed * (65536.0f / 182.0f)) / 10000;
+    if (kmh == 0) return 0;
+    if (kmh > 80) kmh = 80;
+    int32_t demand = (int32_t)(turn * 64.0f) * 90;
+    int32_t cosine = bwd_angle_sin(((kmh % 360) + 90) * 65536);
+    return (int32_t)(((int64_t)demand * cosine + (1LL << 28)) >> 29);
+}
+
+/* DOS 0x30d0c steps the 54-tick servo (0x5c20c), then 0x3194d
+ * integrates the new rate with integer division toward zero. */
+static float dos_ai_leg_step(int32_t *rate, int32_t demand, float heading, int ticks)
+{
+    int32_t diff = demand - *rate;
+    int32_t advance = (int32_t)((uint32_t)diff * (uint32_t)ticks) / 54;
+    *rate = (diff < 0 ? advance <= diff : advance >= diff) ? demand : *rate + advance;
+    int32_t angle = (int32_t)lrintf(heading * 65536.0f);
+    angle += (int32_t)((uint32_t)*rate * (uint32_t)ticks) / 182;
+    return wrap180((float)angle / 65536.0f);
+}
+
 static unsigned rnd_ms(unsigned *x);
 static unsigned rnd_ms(unsigned *x) { *x = *x * 1103515245u + 12345u; return (*x >> 16) & 0x7FFF; }
 static float frand_ms(unsigned *x) { return (float)rnd_ms(x) / 32768.0f; }
@@ -2653,7 +2678,12 @@ void msim_step(msim *s, int32_t dt_ms)
          * at its spawn point) */
         if (s->units[i].shutdown || s->units[i].immobile || fixed_unit(ac)) m->throttle = 0;
         if (fixed_unit(ac)) { m->turn = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0; }
-        if (s->online_at && s->now < s->online_at[i]) { m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; }   /* still starting up: no jets either (0x1001a180) */
+        const int starting = s->online_at && s->now < s->online_at[i];
+        if (starting) { m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; }   /* still starting up: no jets either (0x1001a180) */
+        /* DOS 0x2813c tests moves only in controller states 2 (online)
+         * and 4 (destroyed, handled above). Ground following still runs. */
+        const int collide = !msim_dos_int ||
+                            (!starting && !s->units[i].shutdown && !(s->powered_down && s->powered_down[i]));
         if (s->avoid_turn && m->state != AI_ATTACK) {   /* 0x100201c0 runs in states 2, 4-8, not 3 */
             float gb = m->state == AI_ATTACK || m->state == AI_TARGET ? v.enemy_bearing : (v.has_goal ? v.goal_bearing : ac->mech.heading);
             avoid_obstacles(s, i, m, gb, dt);
@@ -2714,20 +2744,33 @@ void msim_step(msim *s, int32_t dt_ms)
                  * player's rule, glview: "Jet terminal speed", "Airborne velocity held"). The port had restarted every
                  * grounded frame from the walking speed, so an AI unit's ground thrust never built up */
                 int air = s->units[i].y > s->units[i].ground + 1.0f, freev = air || firing;
+                int dos_mech = msim_dos_int && ac->unit_class == 1;
                 float v0 = m->speed, a0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
                 int revp = ac->unit_class == 4 ? m->reverse : (s->anim_pl && ac->have_anim && s->anim_pl[i].cur == 2);
+                float steer_speed = m->spd_servo;
                 msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, m->throttle, revp ? -0.5f : 1.0f, top,
                                 !(s->units[i].shutdown || s->units[i].immobile), m->drive_slow, sdt * 182.0f);
                 if (freev) m->speed = v0;
                 kmh = fabsf(m->spd_servo) * 0.036f;
                 rate = m->turn / 1024.0f * 90.0f * cosf((kmh < 80.0f ? kmh : 80.0f) * 3.14159265f / 180.0f);   /* by c[0xb] x 6.516 (0x1001a180) */
-                if (m->jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0)
+                int jets_held = m->jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0;
+                if (jets_held)
                     rate = s->units[i].jet_fuel - sdt * 182.0f > 0 ? m->turn / 1024.0f * 90.0f * 2.0f : 0.0f;   /* the jets held (a
                                    * tank, state 2): x2 (0x102473d4) while fuel is left after the burn, else no turn (0x1001a180) */
-                ac->mech.heading = wrap180(ac->mech.heading + rate * sdt);
-                if (freev && s->across && ac->mech.heading != hd0) {   /* held: the world vector stays as the heading turns */
+                if (dos_mech) {
+                    int airborne = s->units[i].y - s->units[i].ground > s->centre_h[i];
+                    int ticks = sdt == dt ? s->fx_delta_ticks : (int)lrintf(sdt * 182.0f);
+                    int32_t demand = jets_held ? (int32_t)lrintf(rate * 65536.0f) :
+                        airborne || s->units[i].immobile ? 0 : dos_ai_leg_demand(m->turn, steer_speed);
+                    ac->mech.heading = dos_ai_leg_step(&m->dos_leg_rate, demand, hd0, ticks);
+                } else ac->mech.heading = wrap180(ac->mech.heading + rate * sdt);
+                /* DOS applies walking thrust in the old leg direction before publishing the turn. */
+                if (dos_mech && !freev && s->across)
+                    a0 = s->across[i] *= fmaxf(0.0f, 1.0f - sdt * 182.0f / 45.0f);
+                if ((freev || dos_mech) && s->across && ac->mech.heading != hd0) {
                     float d = (ac->mech.heading - hd0) * 3.14159265f / 180.0f, cd = cosf(d), sd = sinf(d);
-                    m->speed = v0 * cd + a0 * sd; s->across[i] = a0 * cd - v0 * sd;
+                    float along = m->speed;
+                    m->speed = along * cd + a0 * sd; s->across[i] = a0 * cd - along * sd;
                 }
                 s->units[i].throttle_frac = fabsf(m->thr_servo) > 1.0f ? 1.0f : fabsf(m->thr_servo);   /* walking heat: c[0x13] - 1/64 (0x1001aac8) */
                 {   /* the directional jets (0x10019310 / DOS 0x26ba2): v += ticks x (T dir + drag(v)), the drag f = k S + B of
@@ -2762,7 +2805,7 @@ void msim_step(msim *s, int32_t dt_ms)
                                                                  * firing, held otherwise; zero under 0.0625 cm/tick (0x10019310,
                                                                  * 0x102473b4 / 0x102473d0), the move by the mean */
                         float kq = sdt * 182.0f / 45.0f, a1 = s->across[i];
-                        if (!freev) s->across[i] *= kq < 1.0f ? 1.0f - kq : 0.0f;
+                        if (!freev && !dos_mech) s->across[i] *= kq < 1.0f ? 1.0f - kq : 0.0f;
                         acr = 0.5f * (a1 + s->across[i]);
                         if (fabsf(s->across[i]) < 0.0625f * 182.0f) s->across[i] = 0;
                     }
@@ -2786,10 +2829,14 @@ void msim_step(msim *s, int32_t dt_ms)
                         float vy = air ? s->units[i].vy : 0.0f;
                         float p0[3] = {x0, s->units[i].y + ch, z0}, p1[3] = {nx, s->units[i].y + ch + vy * ticks, nz};
                         float n[3], c[3], rr = 0, ov[3], sv[3] = {sinf(h) * spd / 182.0f, vy, cosf(h) * spd / 182.0f};
-                        int hit = msim_unit_contact(s, i, p0, p1, n, c, &rr, ov), pushout = 0;
+                        if (dos_mech) {
+                            sv[0] += cosf(h) * acr / 182.0f;
+                            sv[2] -= sinf(h) * acr / 182.0f;
+                        }
+                        int hit = collide ? msim_unit_contact(s, i, p0, p1, n, c, &rr, ov) : -2, pushout = 0;
                         /* set down inside the sphere of the unit it landed on (bump_with < 0): this frame's move ends inside it
                          * whatever its direction - the engine's push-out (0x1000ba20 tests only that the end is inside) */
-                        if (hit == -2 && s->bump_with && s->bump_with[i] < 0 && msim_unit_inside(s, i, -s->bump_with[i] - 2, p1, n, c, &rr, ov)) {
+                        if (hit == -2 && collide && s->bump_with && s->bump_with[i] < 0 && msim_unit_inside(s, i, -s->bump_with[i] - 2, p1, n, c, &rr, ov)) {
                             hit = -s->bump_with[i] - 2; pushout = 1;
                         }
                         if (hit != -2) {
@@ -2853,7 +2900,7 @@ void msim_step(msim *s, int32_t dt_ms)
                         } else if (s->bump_with) s->bump_with[i] = 0;
                     }
                     float dy_sub = imp3 ? vy3 * sdt * 182.0f : dt > 0.0f ? dy_frame * sdt / dt : 0.0f;   /* this move's share */
-                    if (msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, s->units[i].y + dy_done, dy_sub, s->centre_h[i], s->radius[i])) {
+                    if (!collide || msim_can_move(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], nx, nz, s->units[i].y + dy_done, dy_sub, s->centre_h[i], s->radius[i])) {
                         /* airborne too, in 3D (0x10019310: every move) */
                         dy_done += dy_sub;
                         /* the contact count (controller +0xa4, 0x1000b5e0) clears on a free move; a unit that does not move

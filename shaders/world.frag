@@ -63,7 +63,7 @@ vec3 dos_colour(float idx) { return texture(u_dos_tab, vec2((idx + 0.5) / 256.0,
 #if DOS_LOOK
 vec4 dos_texture_tap(vec2 uv, float lev, bool keyed) {
   vec4 t = textureLod(u_tex, uv, 0.0); float idx = floor(t.r * 255.0 + 0.5);
-  if (lev < 15.0) idx = floor(texture(u_dos_tab, vec2((idx + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
+  if (lev >= 0.0) idx = floor(texture(u_dos_tab, vec2((idx + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
   float a = keyed ? t.a : 1.0; return vec4(dos_colour(idx) * a, a);
 }
 vec4 dos_texture_filtered(vec2 uv, float lev, bool keyed) {
@@ -158,9 +158,10 @@ ivec3 dos_cam(vec3 w) {
  * that reads the wrong register (0x4ce0f: c's stored normal z, +0x40 in Q29, against a's camera z): a when that is
  * greater, else c - not the nearer corner (DOSBox LUT1: the truncation then moves the corner far off screen by a pixel
  * or two, and the walked edges and their dither phase with it). bnz: c's unit normal, game z */
+bool dos_clip_from_first(int az, float bnz) { return bnz * 536870912.0 > float(az); }
 ivec2 dos_nvtx(vec3 wa, vec3 wc, int nz, float bnz) {
   ivec3 a = dos_cam(wa), c = dos_cam(wc);
-  if (!(bnz * 536870912.0 > float(a.z))) { ivec3 t = a; a = c; c = t; }
+  if (!dos_clip_from_first(a.z, bnz)) { ivec3 t = a; a = c; c = t; }
   int dz = c.z - a.z, x = a.x, y = a.y;
   if (dz != 0) { x += dos_muldiv(c.x - a.x, nz - a.z, dz); y += dos_muldiv(c.y - a.y, nz - a.z, dz); }
   int zc = max(nz, 1); if (u_dos_ortho > 0) zc = u_dos_ortho;
@@ -267,25 +268,25 @@ ivec3 dos_tuvw(int u16, int v16, int z) {
   int w = int(uint(dos_muldiv(u_dos_zhw, 65536, max(z, 1))));
   return ivec3(dos_q30mul(u16, w), dos_q30mul(v16, w), w);
 }
-ivec3 dos_tcorner_uv0(int ia, int ic, int nz) {
+ivec3 dos_tcorner_uv0(int ia, int ic, int nz, float bnz) {
   int ua = int(dos_float(ia * 13 + 6)) << 16, va = int(dos_float(ia * 13 + 7)) << 16;
-  int za = max(int(dos_camz(vec3(dos_float(ia * 13), dos_float(ia * 13 + 1), dos_float(ia * 13 + 2)))), 1);
+  int za = int(dos_camz(vec3(dos_float(ia * 13), dos_float(ia * 13 + 1), dos_float(ia * 13 + 2))));
   if (ic < 0) return dos_tuvw(ua, va, za);
-  /* a corner the near plane makes (0x4cd65): u and v from the nearer corner, (other - it) x (near - its z) / dz */
+  /* 0x4cd65 cuts position and UV from the same base using both signed depths.
+   * Only the reciprocal depth used after clipping has a positive floor. */
   int uc = int(dos_float(ic * 13 + 6)) << 16, vc = int(dos_float(ic * 13 + 7)) << 16;
-  int zc = max(int(dos_camz(vec3(dos_float(ic * 13), dos_float(ic * 13 + 1), dos_float(ic * 13 + 2)))), 1);
-  if (za >= zc) { int t = ua; ua = uc; uc = t; t = va; va = vc; vc = t; t = za; za = zc; zc = t; }
+  int zc = int(dos_camz(vec3(dos_float(ic * 13), dos_float(ic * 13 + 1), dos_float(ic * 13 + 2))));
+  if (!dos_clip_from_first(za, bnz)) { int t = ua; ua = uc; uc = t; t = va; va = vc; vc = t; t = za; za = zc; zc = t; }
   int dz = zc - za;
   if (dz != 0) { ua += dos_muldiv(uc - ua, nz - za, dz); va += dos_muldiv(vc - va, nz - za, dz); }
   return dos_tuvw(ua, va, nz);
 }
-ivec3 dos_tcorner_uv(int ia, int ic, int nz) {
-  ivec3 r = dos_tcorner_uv0(ia, ic, nz);
-  /* (only texel coordinates inside the texture, as the DOS models', and a 1 / z that stays positive: the port's own
-   * UVs - the ground's repeats, fractions - and corners so near that 1 / z wraps keep the GPU's sampling) */
+ivec3 dos_tcorner_uv(int ia, int ic, int nz, float bnz) {
+  ivec3 r = dos_tcorner_uv0(ia, ic, nz, bnz);
+  /* Original integer UVs can repeat many times across a polygon. The span
+   * walker wraps the resulting texel with the texture mask in dos_tfetch. */
   vec2 c0 = vec2(dos_float(ia * 13 + 6), dos_float(ia * 13 + 7)), c1 = ic >= 0 ? vec2(dos_float(ic * 13 + 6), dos_float(ic * 13 + 7)) : c0;
-  if (r.z <= 0 || any(notEqual(fract(c0), vec2(0.0))) || any(notEqual(fract(c1), vec2(0.0)))
-      || any(lessThan(min(c0, c1), vec2(0.0))) || any(greaterThan(max(c0, c1), u_texsize))) dos_tbad = true;
+  if (r.z <= 0 || any(notEqual(fract(c0), vec2(0.0))) || any(notEqual(fract(c1), vec2(0.0)))) dos_tbad = true;
   return r;
 }
 /* the pixel's texel along the span (MW2.EXE 0x7b6c3..0x7bd27, 0x7d7f0 the same): the texel coordinates are u / z over
@@ -336,9 +337,10 @@ float dos_tex_level() {
     if (ina != inc && m < 20) {
       vec3 nc = vec3(world_vtx[ic * 25 + 17], world_vtx[ic * 25 + 18], world_vtx[ic * 25 + 19]);
       float t = (nz - za) / (zc - za), ncl = length(nc);
-      dos_tV[m] = dos_nvtx(wa, wc, int(nz), ncl > 0.0 ? nc.z / ncl : 0.0); dos_tA[m] = ia; dos_tB[m] = ic; dos_tT[m] = max(t, 1e-6); dos_tUV[m] = dos_tcorner_uv(ia, ic, int(nz)); m++;
+      float bnz = ncl > 0.0 ? nc.z / ncl : 0.0;
+      dos_tV[m] = dos_nvtx(wa, wc, int(nz), bnz); dos_tA[m] = ia; dos_tB[m] = ic; dos_tT[m] = max(t, 1e-6); dos_tUV[m] = dos_tcorner_uv(ia, ic, int(nz), bnz); m++;
     }
-    if (inc && m < 20) { dos_tV[m] = dos_scr(wc); dos_tA[m] = ic; dos_tB[m] = ic; dos_tT[m] = 0.0; dos_tUV[m] = dos_tcorner_uv(ic, -1, 0); m++; }
+    if (inc && m < 20) { dos_tV[m] = dos_scr(wc); dos_tA[m] = ic; dos_tB[m] = ic; dos_tT[m] = 0.0; dos_tUV[m] = dos_tcorner_uv(ic, -1, 0, 0.0); m++; }
     if (m >= 20) break;
   }
   if (m < 3) { if (grown) discard; return -1.0; }
@@ -412,6 +414,31 @@ vec3 dos_gouraud(float lev) {
   if (exact) return dos_colour(float(((val + (((k + r) & 1) == 0 ? 0x7fffu : 0u)) >> 16) & 0xffu));
   return dos_colour(floor(cc + (((k + r) & 1) == 0 ? 32767.0 / 65536.0 : 0.0)));
 }
+float dos_polygon_level(vec3 normal, bool has_normal, float C) {
+  /* DOS 0x4fa4c calls 0x4d20e for the polygon's level, including each
+   * local light. Both use its first corner and the face normal. */
+  int first = (v_pstart & 0x00ffffff) - 1;
+  vec3 anchor = v_world;
+  if (first >= 0) anchor = vec3(world_vtx[first * 25], world_vtx[first * 25 + 1], world_vtx[first * 25 + 2]);
+  float light = u_dos_amb;
+  if (u_dos_light != 0) {
+    vec3 direction = u_dos_dir != 0 ? u_dos_lpos : u_dos_lpos - anchor;
+    float cosine = has_normal ? dos_cos(direction, normal) : 127.0;
+    light += max(0.0, trunc(cosine * u_dos_intensity / 128.0));
+  }
+  if (u_dos_fogdist > 0.0) {
+    int key = v_dkey >= 0.0 ? int(v_dkey) : int(max(-v_viewpos.z, 0.0) * 4.0);
+    light = max(0.0, light - float((int(uint(key) << 11) / int(u_dos_fogdist)) >> 4));
+  }
+  /* MW2.EXE 0x4fb3b: test lights while under 128. Every applicable
+   * light adds its positive cosine without scaling by the sun intensity. */
+  for (int i = 0; i < 4; i++) {
+    if (i >= u_dos_mlit_n || light >= 128.0 || !has_normal) break;
+    if (dos_lit_by(i, anchor))
+      light += max(0.0, dos_cos(u_dos_mlit[i].xyz - anchor, normal));
+  }
+  return dos_dnib(clamp(floor(floor(C / 2.0) * light / 1088.0), 0.0, 15.0), v_dnib);
+}
 #endif
 void main() {
   glFragCoord = vec4(gl_FragCoord.x, u_fbh - gl_FragCoord.y, gl_FragCoord.zw);
@@ -465,42 +492,36 @@ void main() {
     if (v_pit == 0 && kind >= 1 && kind <= 3 && u_dos_near > 0 && u_dos_ortho == 0 && -v_viewpos.z * 4.0 <= float(u_dos_near)) discard;
     if (kind == 0) { if (v_texsel > 0) dos_gouraud(0.0); o_color = vec4(dos_colour(base), 1.0); return; }   /* (the walk's coverage: 0x6da0c) */
     if (kind == 4) {
-      if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, 15.0, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
+      if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, -1.0, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
       dos_tex_level(); vec4 tb = dos_tfetch(); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
     if (kind == 5) { float sh = clamp(floor(v_color.g * glFragCoord.w + dos_level_dither() + 0.00001), 0.0, 15.0);   /* (the light pass's dither) */
       if (u_dos_texture_linear != 0) { o_color = vec4(dos_texture_filtered(v_uv, sh, false).rgb, 1.0); return; }
       float tx = floor(texture(u_tex, v_uv).r * 255.0 + 0.5);
-      float idx = sh >= 15.0 ? tx : floor(texture(u_dos_tab, vec2((tx + 0.5) / 256.0, (sh + 0.5) / 17.0)).r * 255.0 + 0.5); o_color = vec4(dos_colour(idx), 1.0); return; }
-    float nl = length(v_normal); vec3 Lv = u_dos_dir != 0 ? u_dos_lpos : u_dos_lpos - v_world; float ll = length(Lv);
+      float idx = floor(texture(u_dos_tab, vec2((tx + 0.5) / 256.0, (sh + 0.5) / 17.0)).r * 255.0 + 0.5); o_color = vec4(dos_colour(idx), 1.0); return; }
+    float nl = length(v_normal);
     vec3 nf = nl > 0.0 ? -v_normal / nl : vec3(0.0);
     if ((v_pstart & 0x40000000) != 0 ? (v_pstart & 0x20000000) != 0 : nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0) discard;   /* (the vertex stage's 0x4d3c9 when it found the polygon's first corner) */
-    float f = nl > 0.0 && ll > 0.0 ? trunc(128.0 * dot(nf, Lv / ll)) : 127.0;
-    float light = u_dos_amb + (u_dos_light != 0 ? max(0.0, trunc(f * u_dos_intensity / 128.0)) : 0.0);
-    if (u_dos_fogdist > 0.0) { int key = v_dkey >= 0.0 ? int(v_dkey) : int(max(-v_viewpos.z, 0.0) * 4.0); light = max(0.0, light - float((int(uint(key) << 11) / int(u_dos_fogdist)) >> 4)); }
-    /* the point lights (MW2.EXE 0x4fb3b..0x4fbaf: the list 0xb411c, Multiple Lights on): while the light is under 0x80,
-     * each one whose box (+-radius) holds the polygon (0x4f5f8) adds 128 x the cosine towards it, unscaled (0x4d20e) */
-    for (int i = 0; i < 4; i++) {
-      if (i >= u_dos_mlit_n || light >= 128.0 || nl <= 0.0) break;
-      vec3 d = u_dos_mlit[i].xyz - v_world;
-      if (!dos_lit_by(i, v_world)) continue;
-      float lp = length(d), fi = lp > 0.0 ? trunc(128.0 * dot(nf, d / lp)) : 127.0;
-      if (fi > 0.0) light += fi;
+    if (kind == 1 || (kind == 2 && v_texsel < 0 && ((-v_texsel) & u_notex) != 0)) {
+      float lev = dos_polygon_level(nf, nl > 0.0, C);
+      if (kind == 1 && v_texsel > 0) dos_gouraud(lev);   /* (0x6e703's coverage) */
+      o_color = vec4(dos_colour(base + lev), 1.0); return;
     }
-    float lev = dos_dnib(clamp(floor(floor(C / 2.0) * light / 1088.0), 0.0, 15.0), v_dnib);
-    if (kind == 1 || (kind == 2 && v_texsel < 0 && ((-v_texsel) & u_notex) != 0)) { if (kind == 1 && v_texsel > 0) dos_gouraud(lev); o_color = vec4(dos_colour(base + lev), 1.0); return; }   /* (0x6e703's coverage) */
-    if (kind == 3) { o_color = vec4(dos_gouraud(lev), 1.0); return; }
+    if (kind == 3) { o_color = vec4(dos_gouraud(dos_polygon_level(nf, nl > 0.0, C)), 1.0); return; }
     /* the vertices' levels across the polygon (0x4f6c8), in screen space. The light pass after the texel spans (MW2.EXE
      * 0x7bd2c, 0x7deb4) steps a 16.16 level from the left edge to the right and reads its integer part (truncated, with
      * the dither) */
+    float lev;
     if (v_ticm == 4) {
       float tl = dos_tex_level();
       lev = clamp(tl >= 0.0 ? floor(tl) : floor(v_gs.x + dos_level_dither() + 1.0 / 1024.0), 0.0, 15.0);
-    }
+    } else lev = dos_polygon_level(nf, nl > 0.0, C);
     if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, lev, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
     if (v_ticm != 4) dos_tex_level();   /* (the walk, for the texel only) */
     vec4 tx = dos_tfetch(); if (tx.a < 0.5) discard;
     float ti = floor(tx.r * 255.0 + 0.5);
-    float si = lev >= 15.0 ? ti : floor(texture(u_dos_tab, vec2((ti + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
+    /* The original span writes through all sixteen LUMA rows (0x7bdcd).
+     * In FOG.TBL row 15 changes the roof texels in REC1. */
+    float si = floor(texture(u_dos_tab, vec2((ti + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
     o_color = vec4(dos_colour(si), 1.0); return;
   }
 #endif
@@ -511,7 +532,7 @@ void main() {
     vec2 uv = ((u_ati & 1) != 0 && (af & 4) != 0) || ((u_ati & 2) != 0 && (af & 16) != 0) ? v_uvl : v_uv;
 #if DOS_LOOK
     if (u_sprite_indexed != 0) {
-      if (u_dos_texture_linear != 0) t = dos_texture_filtered(uv / u_texsize, 15.0, true);
+      if (u_dos_texture_linear != 0) t = dos_texture_filtered(uv / u_texsize, -1.0, true);
       else { t = textureLod(u_tex, uv / u_texsize, 0.0); t.rgb = dos_colour(floor(t.r * 255.0 + 0.5)); }
     } else
 #endif

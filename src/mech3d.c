@@ -1437,7 +1437,7 @@ typedef struct {
     int      type;                /* TSK type: 5 path, 0 spin, 1 colour frames, 2 circling, 4 sound */
     int      rec, node, mode, rotate, ended;   /* mode 0 loop, 1 repeat, 2 oneshot */
     uint32_t period;
-    float    due, start;
+    float    due, start, loop_ticks;
     int      path;
     wp_filt  pos[3], ang[3];      /* x y z; pitch yaw roll */
     float    k[4], last;          /* type 0: degrees (pitch, yaw, roll) per k[3] ticks; type 2: yaw deg / s, cm / s, the
@@ -1593,6 +1593,13 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
     float el = now - t->start, acc = 0, before = 0, f, v[3], a[3];
     int n = ph->count, i, k;
     if (n <= 1) return 0;
+    if (t->mode == 0 && el > t->loop_ticks) {
+        if (t->loop_ticks <= 0) return 0;
+        el = fmodf(el, t->loop_ticks);
+        /* Keep the closing segment's orientation at the exact end of a loop. */
+        if (el == 0) el = t->loop_ticks;
+        t->start = now - el;
+    }
     for (i = 0; i < n; i++) {
         before = acc;
         acc += (float)ph->pt[i].ticks;
@@ -1604,10 +1611,6 @@ static int wp_run(world3d_paths *P, wp_task *t, float now)
             t->start = now;
             wp_reset(t, ph, now);
             i = 0; el = 0; before = 0;
-        } else if (i == n) {                                 /* loop: past the closing segment, wrap */
-            el -= acc;
-            t->start = now - el;
-            i = 0; before = 0;
         }
     }
     c = &ph->pt[i];
@@ -1794,6 +1797,10 @@ world3d_paths *world3d_paths_load(prj_archive *a, const char *scene, mech3d *wor
             }
             t->mode = strcmp(mode, "loop") == 0 ? 0 : strcmp(mode, "repeat") == 0 ? 1 : 2;
             t->rotate = strcmp(rot, "rotate") == 0;
+            if (t->mode == 0) {
+                const bwd_path *path = &P->paths[pi];
+                for (int j = 0; j < path->count; j++) t->loop_ticks += (float)path->pt[j].ticks;
+            }
             wp_reset(t, &P->paths[pi], 0.0f);
             P->recs[ri].dyn[tk.node] = 1;
         }

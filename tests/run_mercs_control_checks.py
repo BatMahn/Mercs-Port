@@ -106,9 +106,21 @@ def exercise(game, edition, output):
         assert after_fire['sel']=='1' and int(after_fire['fired'])>=1,(edition,'fire/cycle order',after_fire)
         assert parsed[-1]['wgroups'].split(';')[:2]==['3','4']
         assert int(parsed[-1]['fired'])>=2,(edition,'alpha command did not fire other ready mounts')
+
+        for tag, pause_keys in (('pause', '0.7:alt+p,2.2:p'), ('main-menu', '0.7:esc,2.2:esc')):
+            parsed,_=run(tag, 2.8, MERCS_KEYS=pause_keys,
+                        MERCS_HOLD='0.9-1.3:pageup,1.0-1.6:space,1.3-1.6:enter,2.4-2.5:space')
+            before = [s for s in parsed if float(s['t']) < 0.7][-1]
+            paused = [s for s in parsed if 0.8 <= float(s['t']) < 2.2]
+            assert paused and all(s['now'] == paused[0]['now'] for s in paused),(edition,tag,'timer advanced')
+            for field in ('sel','group','fired','attacks','cam_yaw','campitch'):
+                assert all(s[field] == before[field] for s in paused),(edition,tag,field)
+            assert int(parsed[-1]['now']) > int(paused[0]['now']),(edition,tag,'did not resume')
+            assert int(parsed[-1]['fired']) == 1,(edition,tag,'trigger did not resume')
         return dict(edition=edition,modes=modes,keyboard_commands=len(keys),
                     saved_bytes=len(saved),reload=True,reset=True,groups=True,
-                    satellite_permission=True,satellite_zoom=sequence,satellite_return=True)
+                    satellite_permission=True,satellite_zoom=sequence,satellite_return=True,
+                    pause_and_menu_preserve_controls=True)
 
 
 def main():

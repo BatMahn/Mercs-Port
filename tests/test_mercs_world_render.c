@@ -293,6 +293,175 @@ static int window_pixel(const unsigned char *pixels, int pixel)
     return c[0] > 200 && c[1] < 20 && c[2] < 20;
 }
 
+static void dos_far_polygons(glr *renderer, int *passed, int *failed)
+{
+    static const struct { int left_z, right_z, visible; } cases[] = {
+        {950, 950, 1}, {1000, 1000, 1}, {1050, 1050, 0}, {950, 1050, 1}
+    };
+    wtb_vertex vertices[4] = {{0}};
+    wtb_poly polygon = {0};
+    wtb_object object = {0};
+    mech3d_part part = {0};
+    mech3d model = {0};
+    glr_view view;
+    const int width = 128;
+
+    glr_set_titanium(renderer, NULL, NULL);
+    glr_set_dos(renderer, palette, NULL);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.far_cull = 1000;
+    view.dos_amb = 128;
+    view.dos_ground_index = view.dos_sky_index = 0;
+
+    for (int i = 0; i < 4; i++) polygon.idx[i] = (uint16_t)i;
+    polygon.n = 4;
+    polygon.color = 0x0e00;
+    object.verts = vertices;
+    object.vert_count = 4;
+    object.polys = &polygon;
+    object.poly_count = 1;
+    part.model.objects = &object;
+    part.model.object_count = 1;
+    model.parts = &part;
+    model.part_count = 1;
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        /* The sphere overlaps the range even when the entire wall is past it. */
+        vertices[0].x = vertices[1].x = -450;
+        vertices[2].x = vertices[3].x = 450;
+        vertices[0].y = vertices[3].y = 450;
+        vertices[1].y = vertices[2].y = -450;
+        vertices[0].z = vertices[1].z = cases[i].left_z;
+        vertices[2].z = vertices[3].z = cases[i].right_z;
+        if (glr_set_mech(renderer, &model, palette, slots, 0, 0) < 0) {
+            (*failed)++;
+            break;
+        }
+        gpu_test_draw(renderer, &view, width, width);
+        gpu_test_read_rgba(0, 0, width, width, actual);
+        /* Both sides of a crossing polygon remain visible in DOS. */
+        int left = actual[(64 * width + 48) * 4] != 0;
+        int right = actual[(64 * width + 80) * 4] != 0;
+        if (!gpu_test_ok() || left != cases[i].visible || right != cases[i].visible) {
+            fprintf(stderr, "DOS far plane %d/%d: visibility %d/%d, expected %d\n",
+                    cases[i].left_z, cases[i].right_z, left, right, cases[i].visible);
+            (*failed)++;
+        } else (*passed)++;
+    }
+}
+
+static void dos_texture_across_eye(glr *renderer, int *passed, int *failed)
+{
+    enum { WIDTH = 128 };
+    uint32_t pixels[16 * 16];
+    uint8_t luma[16 * 256];
+    texture stripes = {.w = 16, .h = 16, .rgba = pixels};
+    texture *tex_slots[GLR_SLOTS] = {[1] = &stripes};
+    wtb_vertex vertices[4] = {
+        {.x = -750, .y = 225, .z = -750},
+        {.x = -750, .y = -225, .z = -750},
+        {.x = 375, .y = -225, .z = 750, .a = 16},
+        {.x = 375, .y = 225, .z = 750, .a = 16}
+    };
+    wtb_poly polygon = {.n = 4, .color = 0x5001, .idx = {0, 1, 2, 3}};
+    wtb_object object = {.verts = vertices, .vert_count = 4, .polys = &polygon, .poly_count = 1};
+    mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
+    mech3d model = {.parts = &part, .part_count = 1};
+    glr_view view;
+
+    for (int i = 0; i < 16 * 16; i++) pixels[i] = 0xff000000u | (unsigned)(i % 16) * 16u;
+    for (int i = 0; i < 16 * 256; i++) luma[i] = (uint8_t)i;
+    glr_set_dos(renderer, palette, luma);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.far_cull = 1000;
+    view.dos_amb = 128;
+    view.dos_ground_index = view.dos_sky_index = 0;
+    static const unsigned right_u[] = {16, 64};
+    for (size_t i = 0; i < sizeof right_u / sizeof right_u[0]; i++) {
+        vertices[2].a = vertices[3].a = (uint16_t)right_u[i];
+        if (glr_set_mech(renderer, &model, palette, tex_slots, 0, 0) < 0) {
+            (*failed)++;
+            return;
+        }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        /* The centre ray crosses two thirds of the way from u=0 to the
+         * right edge. Both 11 and 43 wrap to texel 11 in this texture. */
+        unsigned int centre = actual[(64 * WIDTH + 64) * 4];
+        if (!gpu_test_ok() || centre != 11 * 16) {
+            fprintf(stderr, "DOS texture across the eye, right u=%u: centre index %u, expected 176\n",
+                    right_u[i], centre);
+            (*failed)++;
+        } else (*passed)++;
+    }
+    /* FOG.TBL and STANDARD.TBL both remap some texels at level 15. */
+    memset(luma + 15 * 256, 193, 256);
+    glr_set_dos(renderer, palette, luma);
+    view.dos_amb = 255;
+    for (int linear = 0; linear <= 1; linear++) {
+        view.dos_texture_linear = linear;
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        unsigned int centre = actual[(64 * WIDTH + 64) * 4];
+        if (!gpu_test_ok() || centre != 193) {
+            fprintf(stderr, "DOS LUMA row 15, linear=%d: centre index %u, expected 193\n", linear, centre);
+            (*failed)++;
+        } else (*passed)++;
+    }
+}
+
+static void dos_flat_point_light(glr *renderer, int *passed, int *failed)
+{
+    enum { WIDTH = 128 };
+    wtb_vertex vertices[4] = {
+        {.x = -450, .y = 450, .z = 1000},
+        {.x = -450, .y = -450, .z = 1000},
+        {.x = 450, .y = -450, .z = 1000},
+        {.x = 450, .y = 450, .z = 1000}
+    };
+    wtb_poly polygon = {.n = 4, .color = 0x1eff, .idx = {0, 1, 2, 3}};
+    wtb_object object = {.verts = vertices, .vert_count = 4, .polys = &polygon, .poly_count = 1};
+    mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
+    mech3d model = {.parts = &part, .part_count = 1};
+    glr_view view;
+
+    glr_set_dos(renderer, palette, NULL);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.dos_amb = 0;
+    view.dos_ground_index = view.dos_sky_index = 0;
+    for (int local = 0; local <= 1; local++) {
+        view.dos_lpos[0] = local ? 999999.0f : -450.0f;
+        view.dos_lpos[1] = local ? 999999.0f : 450.0f;
+        view.dos_lpos[2] = local ? 999999.0f : 900.0f;
+        view.dos_mlit_n = local;
+        view.dos_mlit[0][0] = -450;
+        view.dos_mlit[0][1] = 450;
+        view.dos_mlit[0][2] = 900;
+        view.dos_mlit[0][3] = 200;
+        if (glr_set_mech(renderer, &model, palette, slots, 0, 0) < 0) {
+            (*failed)++;
+            return;
+        }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        /* The light is normal to the wall at its first corner, giving
+         * trunc((255 >> 1) * 128 / 1088) = 14 everywhere on the face. */
+        unsigned int left = actual[(64 * WIDTH + 48) * 4];
+        unsigned int right = actual[(64 * WIDTH + 80) * 4];
+        if (!gpu_test_ok() || left != 238 || right != 238) {
+            fprintf(stderr, "DOS flat %s light: palette %u/%u, expected 238 on both sides\n",
+                    local ? "MLIT" : "LITE", left, right);
+            (*failed)++;
+        } else (*passed)++;
+    }
+}
+
 static void office_tower_windows(glr *renderer, const char *archive, int *passed, int *failed)
 {
     enum { WIDTH = 1080, HEIGHT = 720, FIRST_WINDOW = 20, WINDOWS = 6, WALL = 1 };
@@ -448,6 +617,9 @@ int main(int argc, char **argv)
     fog_goldens(renderer, &view, &passed, &failed);
     translated_clip(renderer, &view, &passed, &failed);
     height_goldens(renderer, &view, &passed, &failed);
+    dos_far_polygons(renderer, &passed, &failed);
+    dos_texture_across_eye(renderer, &passed, &failed);
+    dos_flat_point_light(renderer, &passed, &failed);
     if (argc > 1) office_tower_windows(renderer, argv[1], &passed, &failed);
     printf("Mercs world renderer: %d passed, %d failed\n", passed, failed);
     glr_destroy(renderer);

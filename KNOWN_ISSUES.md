@@ -24,8 +24,6 @@ What is still open in the Mercenaries port, in plain language.
     with the port's overlapping shadow polygons it came out no closer to DOSBox, so it was left out.
 
   - **From the full campaign sweep (v1.2.29, docs/DOSBOX_COMPARISON.md section 5), not yet fixed:**
-    - MCC3: the port lands the player on a terrain piece's flat top, 47 m up, where the start is placed; DOS's start
-      fall goes through that piece to the ground (not yet traced).
     - SOL1/SPA3: DOS's mechs start fighting a little earlier than the port's. LUT1's tower
       facades and OUT4's cockpit and DropShip are lit in DOS and dark in the port: both missions have their sun at
       +x (LITE x +100000); flipping its sign lights them but also the mech's back, which DOS keeps dark, so the vertex
@@ -33,17 +31,18 @@ What is still open in the Mercenaries port, in plain language.
   - **Office tower window bands** (issue [#22](https://github.com/BatMahn/Mercs-Port/issues/22)). The renderer now
     measures the authored window corners against the wall instead of treating the two planes as parallel. The
     positive-Z face passes the DOS Vulkan regression at 90–650 m. Confirmation on the reporter's setup is pending.
-  - **Satellite map (F3):** the compass strip sits about 2 px off DOS's at the same bearing.
-  - **REC1/REC2's external camera**, perched on the rocks: DOS shows dark, shaded rock faces beside the camera where the
-    port shows the lit face nearest it. The rest of the view lines up, so the camera is in the same place. Neither the
-    fog nor DOS's near plane (v1.0.2) is the cause; DOS draws without a depth buffer, in its sorted polygon order, and
-    the likeliest cause is that order letting faces behind the near rock paint over it. Not reproduced.
+  - **REC1/REC2's external view.** The settled REC1 camera matches DOS at (-7150, 9064, -52300) cm. The DOS trace
+    and the port draw the same nearby S_1CRIER roof faces. DOS applies FOG.TBL at lighting level 15 and the port had
+    skipped that lookup. Restoring it drops mean RGB error in the playfield from 38.72 to 10.98 at 640 × 480.
+    A follow-up REC2 capture within 10 cm vertically and 1 cm horizontally of the DOS camera drops mean RGB error
+    from 49.85 to 15.33. Some roof texels and solid grey faces still differ in both scenes.
   - **Every mission crashes at start on one Windows 11 machine** (AMD Radeon RX 9070 XT; status 0xC0000005, access
     violation, campaign and Instant Action alike). Not reproduced; suspected the Direct3D 12 driver building the world
     shaders. Workaround to try: Combat Variables -> GPU -> Vulkan. MERCS-MISSION.LOG in the installation folder holds
     the mission's last messages.
-  - **TRA1's instructor Catapult stalls on a dune in the port.** Traced in DOSBox (after v1.1.0, the four friendly
-    AI records and the player's position watched over four minutes on autopilot at full throttle): the Thug, Bombardier
+  - **TRA1's instructor Catapult route still differs from DOS.** An earlier port run stalled on a dune. Traced in
+    DOSBox (after v1.1.0, the four friendly AI records and the player's position watched over four minutes on
+    autopilot at full throttle): the Thug, Bombardier
     and Panther go north and stop around (-470, 2180) m within the first 80 s, as in the port. The Catapult leads the
     player round the navs (Alpha, Beta, Gamma) in both, and passes within about 20 m of the player near Nav Gamma in
     both (DOS about 19 m, the port about 12 m). It then heads north-west towards Nav Delta. At (-927, 1528) m it walks
@@ -65,13 +64,25 @@ What is still open in the Mercenaries port, in plain language.
     dune its goal swings round to the east (bearing 75 degrees) while the avoidance, with its side set to the left,
     keeps turning it left into the slope; the goal steering and the avoidance cancel out. What is still open is why
     the Catapult's route leaves DOS's that early (its goal or the player's progress).
+    A later replay matched the player's positions across engines and traced the actual Catapult by its spawn.
+    DOS reads the previous drive speed, applies a 54-tick leg-turn servo, and carries the walking velocity
+    through the turn. The native AI had applied the turn and swung the velocity immediately. The DOS mech AI
+    now follows that update order, with six captured servo frames and the route through Nav Delta covered by
+    tests. At 110 seconds the horizontal separation drops from about 69 m to 13 m with the same player track.
+    The patched Catapult also clears the dune and starts the return leg in three native control replays with
+    slightly different autopilot start times. The first order change in the timing trace occurs at DOS tick
+    9502 and native tick 9276. The DOS trace starts at tick 227, which accounts for the apparent departure
+    delay to within one tick. The route and subsequent steering still differ.
   - **GRA1's ambush timing** varies from run to run in DOS. Traced in DOSBox (after v1.1.0, AI records watched through
     the whole run): the Catapult and the Hunchback stay powered down in their rest state (10) in place for the whole
     mission in DOS as well, so the earlier report that DOS's Catapult wakes sooner was wrong. In both games the Crab
     walks in from the west on nearly the same track (the port's starts 1 to 2 s sooner) and it is the Crab that
     destroys the player. DOS took 28 to 44 s from the HUD over six runs (its randomness differs each run); the port
-    takes 25 to 28 s over seven seeds, at or just before the early edge of DOS's spread. Whether the port's Crab
-    opens fire a little sooner or from further out has not been measured shot by shot.
+    takes 25 to 28 s over seven seeds, at or just before the early edge of DOS's spread. A later trace from the
+    first sampled frame recorded the Crab's first actual launch at 26.0 to 34.1 s in four DOSBox runs. The port
+    fired at 23.4 to 24.7 s across five fixed frame rates. Weapon 55 was first in both engines and the earliest
+    launches happened at similar positions. The trace leaves open how much of the gap comes from travel and how
+    much comes from the firing decision.
 
   Damage application has been compared hit by hit with DOS (v1.2.0, GRA1, about 1,400 hits) and matches; which weapon
   fired each hit was not logged, so per-weapon damage values are checked only against the port's weapon table.

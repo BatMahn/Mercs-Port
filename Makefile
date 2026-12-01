@@ -127,6 +127,7 @@ test_mercs_audio_events: build/mercs/tests/test_mercs_audio_events.o $(filter-ou
 	$(CC) $(CFLAGS) $^ -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
 
 -include $(MERCS_OBJ:.o=.d) build/mercs_sim.d build/mercs_playthrough_sim.d build/mercs_playthrough_geometry.d
+-include build/mercs/tests/test_mercs_audio_events.d
 
 test_mercs_skygnd: tests/test_mercs_skygnd.c src/skygnd.c src/mercsground.c src/skygnd.h src/mercsground.h
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
@@ -386,6 +387,9 @@ test_mercs_aerotech: tests/test_mercs_aerotech.c src/mercscareer.c $(HDRS)
 test_mercs_backdrop: tests/test_mercs_backdrop.c tests/mercs_backdrop_original_fixtures.h src/mech3d.c src/anim.c src/wtb.c src/bwd.c src/bwdplace.c src/mek.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ -lm
 
+test_mercs_world_paths: tests/test_mercs_world_paths.c src/mech3d.c src/anim.c src/wtb.c src/bwd.c src/bwdplace.c src/mek.c src/prj.c src/datapath.c $(HDRS)
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ -lm
+
 test_mercs_timing: tests/test_mercs_timing.c src/combat.c src/mek.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
@@ -615,6 +619,7 @@ MERCS_TEST_BIN += test_mercs_cockpit_motion test_mercs_cockpit_motion_render
 MERCS_TEST_BIN += test_mercs_orphan_ammunition test_mercs_quadtree test_mercs_alliance test_mercs_targeting test_mercs_lock_timing test_mercs_ai_los
 MERCS_TEST_BIN += test_mercs_polygon_normals
 MERCS_TEST_BIN += test_mercs_aircraft_coordinates
+MERCS_TEST_BIN += test_mercs_world_paths
 GAME ?= ../game-data/Mercs-game
 MW2_REFERENCE ?= ../reference-game-data/MW2-game
 GBL_REFERENCE ?= ../reference-game-data/GBL-game

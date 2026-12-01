@@ -16,14 +16,15 @@ import tempfile
 SOURCE = Path(__file__).resolve().parents[1]
 
 
-def run_route(binary, game, heading):
+def run_route(binary, game, heading, startup_contact=False):
     with tempfile.TemporaryDirectory(prefix="mercs-ground-") as temp:
         base = Path(temp)
         folder = base / "Mercs-game"
         folder.mkdir()
         for tree in ("cd", "3d", "titanium"):
             (folder / tree).symlink_to(game / tree, target_is_directory=True)
-        overlay = folder / "install/direct3d"
+        edition = "dos" if startup_contact else "direct3d"
+        overlay = folder / ("install/retail" if startup_contact else "install/direct3d")
         overlay.mkdir(parents=True)
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("MERCS_", "MW2_"))}
@@ -37,20 +38,32 @@ def run_route(binary, game, heading):
             MERCS_START="-60000,165000", MERCS_START_HEADING=str(heading),
             MERCS_AUTOPILOT=f"30,1,0,0,{base / 'view.ppm'},0,0",
         )
+        if startup_contact:
+            env.pop("MERCS_NO_STARTUP")
+            env.pop("MESA_SHADER_CACHE_DISABLE")
+            env.update(MERCS_START="-60000,165000,5500", MERCS_TEST_DROP="0.5:0:200:-200:0:0",
+                       MERCS_STATE_DUMP="/0.1", MERCS_AUTOPILOT=f"2,0,0,0,{base / 'view.ppm'},1")
         prepared = subprocess.run(
-            [str(SOURCE / "test_mercs_roundtrip"), str(game / "titanium/MW2.PRJ"),
-             str(overlay), "direct3d", "prepare"],
+            [str(SOURCE / "test_mercs_roundtrip"),
+             str(game / ("cd/MERCS/MW2.PRJ" if startup_contact else "titanium/MW2.PRJ")),
+             str(overlay), edition, "prepare"],
             cwd=SOURCE, env=env, capture_output=True, text=True, timeout=30)
         if prepared.returncode:
             raise RuntimeError(prepared.stdout + prepared.stderr)
         result = subprocess.run(
-            [str(binary), str(folder), "--mission", "TRA1SCN1", "--edition", "direct3d"],
+            [str(binary), str(folder), "--mission", "TRA1SCN1", "--edition", edition],
             cwd=SOURCE, env=env, capture_output=True, text=True, timeout=180)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         lines = (result.stdout + result.stderr).splitlines()
         states = [dict(re.findall(r"(\w+)=([^\s]+)", line))
                   for line in lines if line.startswith("STATE")]
+        if startup_contact:
+            assert states and float(states[-1]["t"]) >= 2.0
+            assert all(row["pow"] == "1" for row in states), "player finished startup"
+            assert float(states[0]["y"]) > min(float(row["y"]) for row in states), "player did not fall"
+            displaced = any((row["x"], row["z"]) != ("-60000", "165000") for row in states)
+            return {"dos_startup_contact": True, "displaced": displaced}
         falls = [line for line in lines if line.startswith("FALLSIM")]
         if len(states) < 100 or not states[-1].get("t", "0").startswith("30."):
             raise RuntimeError("The mission did not complete its 30-second route")
@@ -75,13 +88,17 @@ def main():
     with ThreadPoolExecutor(max_workers=2) as pool:
         rows = list(pool.map(lambda heading: run_route(args.mercs.resolve(), args.game.resolve(), heading),
                              (0, 45, 90, 180)))
+    startup = run_route(args.mercs.resolve(), args.game.resolve(), 130, startup_contact=True)
+    rows.append(startup)
     report = json.dumps(rows, indent=2) + "\n"
     if args.json:
         args.json.write_text(report)
     print(report, end="")
-    if not args.allow_baseline_failure and any(r["buried_reports"] or r["minimum_player_clearance_cm"] < 0
-                                               for r in rows):
-        raise SystemExit("FAIL: a route retained a buried actor or player")
+    if not args.allow_baseline_failure:
+        if startup["displaced"]:
+            raise SystemExit("FAIL: contact displaced the player during DOS startup")
+        if any(r["buried_reports"] or r["minimum_player_clearance_cm"] < 0 for r in rows[:-1]):
+            raise SystemExit("FAIL: a route retained a buried actor or player")
 
 
 if __name__ == "__main__":

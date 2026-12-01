@@ -193,12 +193,21 @@ VertexOut world_vertex(int vertex_id) {
         float bs = dot(floor(v0 + 0.5) - floor(u_dos_eye + 0.5), -a_normal);
         bfl = 0x40000000 | (bs >= 0.0 ? 0x20000000 : 0);
       }
-      float km = -1e9;
+      float km = -1e9, nearest = 1e9;
       for (k = 0; k < 16; k++) {
         int b = 3 * (t + k);
-        for (c = 0; c < 3; c++) km = max(km, dos_camz(vec3(dos_float((b + c) * 13), dos_float((b + c) * 13 + 1), dos_float((b + c) * 13 + 2))));
+        for (c = 0; c < 3; c++) {
+          float depth = dos_camz(vec3(dos_float((b + c) * 13), dos_float((b + c) * 13 + 1), dos_float((b + c) * 13 + 2)));
+          km = max(km, depth);
+          nearest = min(nearest, depth);
+        }
         if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { last = true; break; }
       }
+      /* MW2.EXE 0x4d490–0x4d4c6 rejects a polygon when every corner
+       * exceeds VIEW far. The DOS camera depths count quarters of a cm. */
+      if (first && last && pit == 0 && result.bb == 0 && a_sphere.w > 0.0 &&
+          u_far > 0.0 && nearest > u_far * 4.0)
+        result.clip = vec4(2.0, 2.0, 2.0, 1.0);
       /* the point lights whose box holds one of the polygon's corners (0x4f5f8), for its vertex levels and, in bits 24-27
        * with 28 set, for the fragment stage */
       if (first && u_dos_mlit_n > 0) g_dos_lmask = dos_poly_lmask(t);

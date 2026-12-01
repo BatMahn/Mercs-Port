@@ -183,6 +183,147 @@ static void run_fixture(prj_archive *archive, const mercs_ai_transport_fixture *
     free(actors); bwd_mission_free(&mission);
 }
 
+static void original_tra1_leg_turn(void)
+{
+    /* Consecutive DOS movement frames from TRA1's Catapult, sampled at
+     * 0x31981 after the servo update and before the object yaw is written. */
+    static const struct { int ticks, demand, rate, yaw; } frames[] = {
+        {29, -4240974, -2277560, -4950430},
+        {30, -4343400, -3425248, -5515031},
+        {31, -4405101, -3987756, -6194264},
+        {32, -4433950, -4252167, -6941897},
+        {32, -4433950, -4359890, -7708471},
+        {31, -4433950, -4402405, -8458331}
+    };
+    int32_t rate = 0;
+    float yaw = -4587523 / 65536.0f;
+    assert(dos_ai_leg_demand(-819.2f, 0.0f) == 0);
+    assert(dos_ai_leg_demand(-819.2f, 26.5f * 1820000.0f / 65536.0f) == frames[0].demand);
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
+        yaw = dos_ai_leg_step(&rate, frames[i].demand, yaw, frames[i].ticks);
+        assert(rate == frames[i].rate);
+        assert(lrintf(yaw * 65536.0f) == frames[i].yaw);
+    }
+    puts("PASS: six consecutive DOS TRA1 Catapult turn rates and headings");
+}
+
+static void replay_tra1_instructor(prj_archive *archive)
+{
+    /* Original DOS player checkpoints through Nav Delta. Replay the player's
+     * position to isolate the instructor from player-autopilot differences. */
+    static const struct { int tick, x, y, z; float yaw; } player[] = {
+        {227,   -60000,  513, 165000, 129.99995f},
+        {9474,  -13460,  846, 158267, 197.22887f},
+        {13090, -23697, 2914, 136879, 211.69617f},
+        {13152, -23904, 3106, 136530, 227.56583f},
+        {20040, -68763, 3037, 138589, 274.28307f},
+        {21798, -78900, 2194, 139381, 274.77911f},
+        {23550, -89449, 4614, 140076, 243.90668f},
+        {25257, -95411, 1666, 145378, 330.51027f},
+        {26971, -100863, 6110, 155029, 330.74426f},
+        {28675, -106334, 5089, 164727, 331.06313f},
+        {30419, -111874, 3135, 174697, 331.55681f},
+        {32135, -117168, 2558, 184575, 359.81114f},
+        {32185, -117272, 2537, 184878, 14.19894f}
+    };
+    static const struct { int tick, x, z, order; float tolerance; } instructor_check[] = {
+        {20040, -77716, 140280, 4, 4000.0f},
+        {30420, -110569, 173961, 3, 3000.0f},
+        {32160, -116187, 183550, 2, 3000.0f}
+    };
+    const size_t last = sizeof player / sizeof player[0] - 1;
+    size_t segment = 0, check = 0;
+    mech3d world = {0};
+    world_actor *actors;
+    msim *sim = calloc(1, sizeof *sim);
+    int count, instructor = -1;
+    const int old_msim_dos = msim_dos_int, old_ai_dos = ai_dos_int;
+
+    assert(sim);
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    msim_dos_int = ai_dos_int = 1;
+    assert(world3d_actors(archive, "TRA1SCN1", &actors, &count) == 0);
+    for (int i = 0; i < count; i++)
+        if (!strcmp(actors[i].group, "TRA1USR1")) instructor = i;
+    assert(instructor >= 0 && msim_init(sim, archive, "TRA1SCN1", actors, count) == 0);
+    sim->dos_end = 1;
+    assert(world3d_mission(archive, "TRA1SCN1", 1, &world) > 0);
+    msim_set_world(sim, &world);
+
+    const size_t checks = sizeof instructor_check / sizeof instructor_check[0];
+    for (int tick = 0; tick <= player[last].tick && check < checks; tick += 6) {
+        while (segment + 1 < last && player[segment + 1].tick <= tick) segment++;
+        size_t next = segment + 1;
+        float fraction = tick >= player[segment].tick ?
+            (float)(tick - player[segment].tick) / (player[next].tick - player[segment].tick) : 0;
+        sim->player[0] = player[segment].x + (player[next].x - player[segment].x) * fraction;
+        sim->player[2] = player[segment].z + (player[next].z - player[segment].z) * fraction;
+        sim->player_unit.y = player[segment].y + (player[next].y - player[segment].y) * fraction - sim->player_centre_h;
+        sim->player_facing = player[segment].yaw;
+        msim_step(sim, (tick + 6) * 1000 / 182 - tick * 1000 / 182);
+        if (tick == instructor_check[check].tick) {
+            const int32_t *pos = actors[instructor].mech.origin;
+            float error = hypotf((float)pos[0] - instructor_check[check].x,
+                                 (float)pos[2] - instructor_check[check].z);
+            int order = sim->logic.current[1];
+            if (error >= instructor_check[check].tolerance || order != instructor_check[check].order)
+                fprintf(stderr, "TRA1 Catapult at tick %d: (%d, %d), %.1f m from DOS, order %d\n",
+                        tick, pos[0], pos[2], (double)error / 100, order);
+            assert(error < instructor_check[check].tolerance && order == instructor_check[check].order);
+            check++;
+        }
+    }
+    assert(check == checks);
+
+    msim_free(sim);
+    free(sim);
+    world3d_free_actors(actors, count);
+    mech3d_free(&world);
+    msim_dos_int = old_msim_dos;
+    ai_dos_int = old_ai_dos;
+    puts("PASS: TRA1 Catapult route with original DOS player checkpoints");
+}
+
+static void dos_ai_startup_contact(prj_archive *archive)
+{
+    const int old_msim_dos = msim_dos_int;
+    msim_dos_int = 1;
+    for (int online = 0; online <= 1; online++) {
+        world_actor *actors;
+        msim *sim = calloc(1, sizeof *sim);
+        int count, instructor = -1;
+        assert(sim && world3d_actors(archive, "TRA1SCN1", &actors, &count) == 0);
+        for (int i = 0; i < count; i++)
+            if (!strcmp(actors[i].group, "TRA1USR1")) instructor = i;
+        assert(instructor >= 0 && msim_init(sim, archive, "TRA1SCN1", actors, count) == 0);
+        sim->logic.table_count = 0;
+        sim->online_at[instructor] = online ? 0.0f : 1000.0f;
+        sim->powered_down[instructor] = 0;
+
+        int32_t *pos = actors[instructor].mech.origin;
+        const int spawn_x = pos[0], spawn_z = pos[2];
+        sim->player[0] = (float)spawn_x;
+        sim->player[2] = (float)spawn_z - 200.0f;
+        sim->player_unit.y = 5000.0f;
+        float instructor_y = sim->player_unit.y + sim->player_centre_h - sim->centre_h[instructor] + 200.0f;
+        sim->units[instructor].y = instructor_y;
+        sim->units[instructor].vy = -10.0f;
+        msim_step(sim, 50);
+        if (online) {
+            assert(pos[0] != spawn_x || pos[2] != spawn_z);
+        } else {
+            assert(pos[0] == spawn_x && pos[2] == spawn_z);
+            assert(sim->units[instructor].y < instructor_y);
+        }
+
+        msim_free(sim);
+        free(sim);
+        world3d_free_actors(actors, count);
+    }
+    msim_dos_int = old_msim_dos;
+    puts("PASS: airborne DOS Catapult checks contact after startup");
+}
+
 int main(int argc, char **argv)
 {
     char error[256];
@@ -195,8 +336,11 @@ int main(int argc, char **argv)
     archive = prj_open(argv[1], error, sizeof error);
     if (!archive) { fprintf(stderr, "%s\n", error); return 1; }
     dp_clear_roots(); dp_add_root(argv[2]);
+    original_tra1_leg_turn();
     for (i = 0; i < sizeof mercs_ai_transport_fixtures / sizeof mercs_ai_transport_fixtures[0]; i++)
         run_fixture(archive, &mercs_ai_transport_fixtures[i]);
+    replay_tra1_instructor(archive);
+    dos_ai_startup_contact(archive);
     prj_close(archive); dp_clear_roots();
     printf("PASS: %zu native GPS -> actor -> msim -> AI fixtures across 2 authored scenes; 8 missile-view captures\n", i);
     return 0;

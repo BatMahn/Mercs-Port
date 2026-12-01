@@ -144,6 +144,12 @@ int32_t bwd_angle_atan2(int32_t y,int32_t x)
     return y<0?-angle:angle;
 }
 
+int32_t bwd_dos_spawn_heading(int32_t heading_q16)
+{
+    int32_t yaw = heading_q16 % (360 * 65536);
+    return bwd_angle_atan2(sine(yaw), cosine(yaw));
+}
+
 void bwd_transform_angles(const bwd_transform *t,int32_t angles[3])
 {
     const int32_t *m=t->m;

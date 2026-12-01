@@ -103,6 +103,20 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
   only that).
 - **Damage shading in the DOS look.** 0x4689b darkens a damaged mech location's levels by (16 - n) / 16 (or brightens
   them, PLNT +52); the port had applied it only to the 3D editions. Traced, not yet captured in DOSBox.
+- **The compass at mission start.** The DOS heading passes through the integer rotation matrix before the compass
+  truncates it to whole degrees. MW2.EXE 0x405cb reads 0x22fffc for BET1's authored 35° and 0x81fffd for TRA1's 130°.
+  Applying the same conversion at DOS spawns aligns every compass pixel in BET1's 640 × 480 satellite view. The
+  north-facing MCC3 capture still matches.
+- **Textured walls close to the camera.** The DOS clipper (0x4cd65) uses signed camera depths to find the texture
+  coordinates at the near plane. The span sampler wraps repeated textures after interpolation. With both rules,
+  mean RGB error in the same left-hand cockpit crop falls from 22.27 to 20.90 in MED1 and from 1.60 to 1.39 in LUT1.
+- **Flat polygons under point lights.** DOS calculates a single level from the face normal and the polygon's first
+  corner (0x4fa4c → 0x4d20e). The renderer uses that corner and the integer cosine for both LITE and MLIT sources.
+  A wall lit at its first corner now takes palette entry 238 across the face for either source.
+- **The brightest texture shade.** The span's light pass (0x7bdcd) remaps texels through every LUMA row, including
+  level 15. FOG.TBL and STANDARD.TBL both change texels in that row. In REC1's settled external view, the share of
+  playfield pixels with a channel more than 32 levels off falls from 48.16% to 11.49%. REC2's near-matched
+  external camera gives 70.32% → 23.05%. Both comparisons use rows 31–448 at 640 × 480.
 
 **Still different (open):**
 
@@ -202,7 +216,7 @@ differently.
 | WOL5 | 0.9 | 0.0 | 2.9 | 0.4 |
 | WOU1 | 0.9 | 0.0 | 3.3 | 0.7 |
 
-**Differences found (open, nothing changed yet):**
+**Observations from the sweep:**
 
 1. **The end of a mission after the player dies.** DOS (MW2.EXE 0x57918, single player: 0xb5dfc = 0) puts
    "Exiting Mission Area..." (0xa30cc) on the top bar as the mech goes up and leaves the sim 0x16c ticks (2.0 s)
@@ -210,18 +224,23 @@ differently.
    "Press any key to exit..." and waits about 20 s. Its addresses (0x16e80, 0x9620c) are not in this MW2.EXE and
    "Press any key to exit" is not among its strings; the port kept that end for a tester's reference picture. Left
    as is until the reference picture's source is known.
-2. **BET4's rescue helicopter.** BET4ARE2 (S_1AHUEY, task `1;oneshot,rotate,helo`) flies north from 137 m in front
-   of the start, 100 m up, from the first second in the port; it shows as a dark shape over the city. DOSBox shows
-   no helicopter in the first 17 s. Already so in v1.2.22.
-3. **Unit shadows on fog-table missions.** Where SKYGND.PAR gives `shadowtable=15` (WOU1, MED1, MCC1) DOS draws no
-   visible shadow under the mech; the port draws one. The FOG LUMA row 15 maps the ground four levels darker, so
-   the table alone does not explain it; 0x507b4 takes another path when 0xb3f70 is 0 (not traced).
-4. **MCC3's start height.** The data puts the start (MCC3ST01, y 4800) just above the flat top of a terrain piece
+2. **BET4's skyline.** The original DOS path update (0x23306) puts BET4ARE2's rescue helicopter at
+   (2200, 10000, -140000) cm at tick zero and moves it north, as the port does. The extra windows near the
+   reticle came from the static S_1FYJGC tower, which sits entirely beyond the 1500 m view limit at the start.
+   Its bounding sphere overlaps that limit. DOS also rejects polygons with every corner beyond the view
+   distance (0x4d490–0x4d4c6). With that test enabled, the extra tower windows disappear from the port's opening.
+3. **Unit shadows on fog-table missions (fixed).** DOS skips the shadow pass at 0x50a2f and 0x50a57 when
+   the LUMA table's first byte is nonzero. The port now does the same. WOU1, MED1 and MCC1 have no unit
+   shadows in either engine. BET1 still draws them.
+4. **MCC3's start height (matches on repeat).** The data puts the start (MCC3ST01, y 4800) just above the flat top of a terrain piece
    (MCC3ARE1's TL1MCCHB at x -10000: its top polygons p46-p51 at 4721 span local x -11362..14306, so the start at
-   local x 6600 is over p47). The port lands on that top at 47.21 m. DOSBox shows Alt 0.00 m from the first HUD frame
-   and its external camera sits inside the piece, so DOS's fall from the start goes through it to 0; walking on,
-   DOS reads 11.43 m and 0.00 m again, so it does climb such pieces. Why the start's fall ignores it is not traced
-   (DOS's collision for type 0x800 pieces).
+   local x 6600 is over p47). The port lands on that top at 47.21 m. The first sweep reported that DOSBox displayed
+   Alt 0.00 m and that its external camera sat inside the piece.
+   A later repeat launched the original retail `MW2.EXE MCC3SCN1 -VG:VESA480.DLL` in DOSBox using the stock
+   COM00STD Commando as PLY00MER and the same USERSTAR.BWD on both sides. Both HUDs display 72.04 m after landing.
+   The native feet settle at (x, y, z) = (-3400, 4721, 13000) cm. The DOS object is at (-3400, 5234, 13000) cm,
+   measured at the body center. Its HUD subtracts the center offset before multiplying the result by 1000 / 65536,
+   which displays 4721 cm as 72.04 m. The earlier 0.00 m DOS reading has not been reproduced.
 5. **Early fights (resolved: not a bug).** The test mech (the harness's PLY00MER, used on both sides) has 5 armour
    points per location and 15 on the head. SOL5's fatal shot was 10 points into the centre torso: 5 broke the armour
    and the rest reached the structure, where the critical-hit rolls (rand(5) passes, 20 % each, 1 % of them destroying
@@ -230,6 +249,7 @@ differently.
 6. **SOL1's hangar.** DOS shows red beam lines and a brighter red far hall at mission 10 s; the port shows few lines
    and a darker hall.
 7. **LUT1's skyline.** A building face behind the player is lit white in DOS and dark in the port.
-8. **OUT4's cockpit at 10 s** is lit bright in DOS (a glow ahead of the player) and dark in the port.
+8. **OUT4's cockpit at 10 s** is lit bright in DOS (a glow ahead of the player) and dark in the port. A later
+   stationary capture had no glow in either engine. The event that produced the light in the sweep is still open.
 
 The external camera beside rocks and buildings (REC1, REC2, SUR1) is the known issue in KNOWN_ISSUES.md.
