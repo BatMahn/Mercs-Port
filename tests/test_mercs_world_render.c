@@ -555,6 +555,42 @@ static void office_tower_windows(glr *renderer, const char *archive, int *passed
             (*failed)++;
         } else (*passed)++;
     }
+
+    /* DOSBox capture of the whole tower at 220 m with FOG.TBL. The
+     * second band from the bottom crosses a fog threshold between its
+     * corners. Its upper rows use 0xed even with the wall behind it. */
+    {
+        enum { CAPTURE_W = 640, CAPTURE_H = 480 };
+        uint8_t fog[16 * 256];
+        for (int i = 0; i < 16 * 256; i++) fog[i] = (uint8_t)i;
+        fog[0] = 1; /* mark the table as a fog palette */
+        for (int i = 0xe0; i <= 0xef; i++) pal[i][0] = (uint8_t)i;
+        glr_set_dos(renderer, pal, fog);
+        glr_default_view(&camera);
+        camera.free_cam = 1;
+        camera.vfov = 73.7398f;
+        camera.eye[0] = -1500;
+        camera.eye[2] = 28900;
+        camera.look_yaw = 180;
+        camera.look_pitch = 15;
+        camera.dos_amb = 95;
+        camera.dos_dir = 1;
+        camera.dos_lpos[1] = 20000;
+        camera.dos_fogdist = 175000;
+        face = tower.objects[0];
+        if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) {
+            (*failed)++;
+            goto done;
+        }
+        gpu_test_draw(renderer, &camera, CAPTURE_W, CAPTURE_H);
+        gpu_test_read_rgba(0, 0, CAPTURE_W, CAPTURE_H, alone);
+        unsigned upper = alone[((CAPTURE_H - 1 - 223) * CAPTURE_W + 304) * 4];
+        unsigned lower = alone[((CAPTURE_H - 1 - 274) * CAPTURE_W + 304) * 4];
+        if (!gpu_test_ok() || upper != 0xed || lower != 0xec) {
+            fprintf(stderr, "Office tower at 220 m: shades %#x/%#x, expected 0xed/0xec\n", upper, lower);
+            (*failed)++;
+        } else (*passed)++;
+    }
 done:
     wtb_free(&tower);
     prj_record_free(&record);

@@ -970,6 +970,13 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         }
                     }
                 }
+                const float *lift = cop_lift ? cop_lift + (size_t)k * 3 : NULL;
+                /* DOS Gouraud fog uses the authored corner depth.
+                 * A world-space lift can move it across a palette
+                 * threshold. Keep the shader's depth-only bias. */
+                const float *offset = r->dos && !model->extended && tk4 ? NULL : lift;
+                const float lx = offset ? offset[0] : 0.0f, ly = offset ? offset[1] : 0.0f, lz = offset ? offset[2] : 0.0f;
+                const int depth_bias = lift ? (int)lroundf(sqrtf(lift[0] * lift[0] + lift[1] * lift[1] + lift[2] * lift[2]) / 4.0f) : 0;
                 for (j = 1; j + 1 < q->n; j++) {
                     int tri[3] = {0, j, j + 1};
                     float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
@@ -987,8 +994,6 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         } else {
                             nx = face[0]; ny = face[1]; nz = face[2];
                         }
-                        const float *lift = cop_lift ? cop_lift + (size_t)k * 3 : NULL;
-                        const float lx = lift ? lift[0] : 0.0f, ly = lift ? lift[1] : 0.0f, lz = lift ? lift[2] : 0.0f;
                         if (part->has_rot) {
                             const float *R = part->rot;
                             float vx = (float)v->x + lx, vy = (float)v->y + ly, vz = (float)v->z + lz;
@@ -1086,7 +1091,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* the wireframe's edges: this corner (0-2) + 3 x the polygon's own edges in this fan triangle
                          * (bit 0: corner 1 - 2, always; bit 1: corner 2 - 0 when it closes the polygon; bit 2: corner 0 - 1
                          * when it starts it), so the triangulation's diagonals are not drawn (DOS draws polygon outlines) */
-                        f[12] = (float)(a + 3 * (1 | (j + 2 == q->n ? 2 : 0) | (j == 1 ? 4 : 0)) + 32 * wire_code + (ti ? 256 : 0) + (ti_flat || (hi_card && ((q->color >> 12) == 0xb || ((q->color >> 12) == 0x8 && !test_lit8))) ? 512 : 0) + 2048 * dnib + 32768 * (lift ? (int)lroundf(sqrtf(lx * lx + ly * ly + lz * lz) / 4.0f) : 0));   /* + 512: unlit; cockpit ids have their own packed field; + 32768 x the overlay level (world.vert) */
+                        f[12] = (float)(a + 3 * (1 | (j + 2 == q->n ? 2 : 0) | (j == 1 ? 4 : 0)) + 32 * wire_code + (ti ? 256 : 0) + (ti_flat || (hi_card && ((q->color >> 12) == 0xb || ((q->color >> 12) == 0x8 && !test_lit8))) ? 512 : 0) + 2048 * dnib + 32768 * depth_bias);   /* + 512: unlit; cockpit ids have their own packed field; + 32768 x the overlay level (world.vert) */
                         /* Packing id*65536 into f[12] loses low edge/material
                          * bits above id256 in a float. Keep the exact small id
                          * separate, including on accelerated cockpit geometry. */

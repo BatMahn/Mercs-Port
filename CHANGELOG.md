@@ -1,5 +1,11 @@
 # Mercenaries development history
 
+## v1.2.40 — Office tower window colors — 2026-11-30
+
+- Fixed an office tower window band that changed shade too early in the DOS look. Fog shading now uses the
+  original window positions, and the depth bias keeps the bands visible. All 42 sampled window colors matched
+  DOSBox across seven distances from 180 to 480 m. [Issue #22](https://github.com/BatMahn/Mercs-Port/issues/22)
+
 ## v1.2.39 — DOS rendering, movement and controls — 2026-11-30
 
 - Improved DOS texture clipping, texture repeats and flat lighting. Textured surfaces now use all 16 LUMA rows.
