@@ -156,6 +156,18 @@ static void check_loc_level(void)
     assert(combat_loc_level(&u,4)==0);                 /* no baseline: level 0, as the originals skip it */
 }
 
+static void check_downhill_frame(void)
+{
+    /* DOS GRA1 tick 5275. The Crab starts at feet 991 and its move
+     * crosses onto ground 872. It falls on the next movement frame. */
+    combat_unit crab = {.y = 991, .ground = 872};
+    unsigned rng = 1;
+    assert(combat_jets_from_ground(&crab, 0, 0.5f, &rng, 991.0f));
+    assert(crab.y == 991.0f && crab.vy == 0.0f);
+    assert(combat_jets_from_ground(&crab, 0, 0.1f, &rng, 872.0f));
+    assert(crab.y < 991.0f && crab.vy < 0.0f);
+}
+
 int main(void)
 {
     size_t i;
@@ -164,6 +176,7 @@ int main(void)
     for(i=0;i<sizeof original_locations/sizeof original_locations[0];i++) check_location(&original_locations[i]);
     check_location_survival_items();
     check_loc_level();
+    check_downhill_frame();
     printf("Mercs combat:62 original DOS/Windows heat cases,17 location-loss cases, weapon slots, torso spread and damage levels pass\n");
     return 0;
 }

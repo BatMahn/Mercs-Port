@@ -394,6 +394,7 @@ done:
 
 int main(int argc, char **argv)
 {
+    enum { SOLID_RAMP = 0x60 };
     SDL_Window *window;
     int context;
     glr *renderer;
@@ -420,9 +421,11 @@ int main(int argc, char **argv)
     view.dos_dir = 1;
     view.dos_sky_index = view.dos_ground_index = 0;
     view.sky_color[0] = view.sky_color[1] = view.sky_color[2] = 0;
+    /* These goldens cover the face-level lighting calculation. Palette
+     * indices 0x60 through 0x6f select the DOS solid fill. */
     for (i = 0; i < sizeof mercs_shade_cases / sizeof mercs_shade_cases[0]; i++) {
-        const int expected = 64 + mercs_shade_cases[i].level;
-        quad(1000, 200, 0x1400u | (unsigned)mercs_shade_cases[i].material, 1);
+        const int expected = SOLID_RAMP + mercs_shade_cases[i].level;
+        quad(1000, 200, 0x1000u | (SOLID_RAMP << 4) | (unsigned)mercs_shade_cases[i].material, 1);
         view.dos_amb = (float)mercs_shade_cases[i].ambient;
         view.dos_intensity = mercs_shade_cases[i].intensity;
         view.dos_lpos[0] = mercs_shade_cases[i].cosine == 0 ? 1.0f : 0.0f;
@@ -433,8 +436,8 @@ int main(int argc, char **argv)
         } else passed++;
     }
     for (i = 0; i < sizeof mercs_fog_cases / sizeof mercs_fog_cases[0]; i++) {
-        const int expected = 64 + mercs_fog_cases[i].level;
-        quad(mercs_fog_cases[i].depth_cm, 12, 0x1400u | (unsigned)mercs_fog_cases[i].material, 1);
+        const int expected = SOLID_RAMP + mercs_fog_cases[i].level;
+        quad(mercs_fog_cases[i].depth_cm, 12, 0x1000u | (SOLID_RAMP << 4) | (unsigned)mercs_fog_cases[i].material, 1);
         view.dos_amb = 72; view.dos_intensity = 40;
         view.dos_lpos[0] = 0;
         view.dos_lpos[2] = mercs_fog_cases[i].cosine < 0 ? 1.0f : -1.0f;

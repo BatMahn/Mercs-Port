@@ -207,6 +207,26 @@ static void original_tra1_leg_turn(void)
     puts("PASS: six consecutive DOS TRA1 Catapult turn rates and headings");
 }
 
+static void original_gra1_travel(void)
+{
+    /* GRA1 Crab frames at DOS 0x312a1. The velocities are 16.16
+     * cm per tick and the attempted displacements are signed whole cm. */
+    static const struct { int ticks, vx0, vz0, vx1, vz1, dx, dz; } frames[] = {
+        {61,      0,  228480,      0,  228480,   0, 212},
+        {49,      0,  228480,  86926,  211281,  32, 164},
+        {44,  86926,  211281, 146546,  174981,  78, 129},
+        {23, 223856,   24749, 231262,   -2621,  79,   3},
+        {22, 231262,       0, 242174,  -26136,  79,  -5},
+        {31, 440535, -214956, 337181, -164550, 183, -90},
+    };
+    const float units = 182.0f / 65536.0f;
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
+        assert(floorf(dos_ai_travel(frames[i].vx0 * units, frames[i].vx1 * units, frames[i].ticks)) == frames[i].dx);
+        assert(floorf(dos_ai_travel(frames[i].vz0 * units, frames[i].vz1 * units, frames[i].ticks)) == frames[i].dz);
+    }
+    puts("PASS: six original DOS GRA1 movement segments");
+}
+
 static void replay_tra1_instructor(prj_archive *archive)
 {
     /* Original DOS player checkpoints through Nav Delta. Replay the player's
@@ -337,6 +357,7 @@ int main(int argc, char **argv)
     if (!archive) { fprintf(stderr, "%s\n", error); return 1; }
     dp_clear_roots(); dp_add_root(argv[2]);
     original_tra1_leg_turn();
+    original_gra1_travel();
     for (i = 0; i < sizeof mercs_ai_transport_fixtures / sizeof mercs_ai_transport_fixtures[0]; i++)
         run_fixture(archive, &mercs_ai_transport_fixtures[i]);
     replay_tra1_instructor(archive);

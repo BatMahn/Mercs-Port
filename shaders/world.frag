@@ -75,11 +75,12 @@ vec4 dos_texture_filtered(vec2 uv, float lev, bool keyed) {
 #endif
 #if DOS_LOOK
 vec4 dos_gclip(int i) { int b = i * 13; vec4 q = u_mvp * vec4(dos_float(b), dos_float(b + 1), dos_float(b + 2), 1.0); if (v_pit > 0) q.z = u_pit_z.x * q.w + u_pit_z.y; return q; }
-float dos_gshade(int i, float g) {
+float dos_gshade(int i, float g, float ramp) {
   int b = i * 13;
   if (world_vtx[i * 25 + 20] > 3.5)   /* each corner at its own level (0x4f6c8 -> the span's +0x2c), not the polygon's */
     g = (dos_dnib(dos_vertex_level(vec3(dos_float(b), dos_float(b + 1), dos_float(b + 2)), vec3(world_vtx[i * 25 + 17], world_vtx[i * 25 + 18], world_vtx[i * 25 + 19]), floor(dos_float(b + 10) + 0.5)), v_dnib) + 1.0) / 16.0;
-  return dos_float(b + 7) + dos_float(b + 6) * dos_gouraud_level(floor(g * 16.0 - 0.5));
+  float level = dos_gouraud_level(floor(g * 16.0 - 0.5));
+  return ramp >= 0.0 ? ramp + level : dos_float(b + 7) + dos_float(b + 6) * level;
 }
 int dos_q(float p) { return (int(trunc(p * 4.0)) + 2) >> 2; }
 ivec2 dos_gvtx(vec4 q) { vec2 p = q.xy / q.w * 0.5 * u_vp; ivec2 c = ivec2(u_vp) / 2; return ivec2(c.x + dos_q(p.x), c.y - dos_q(p.y)); }
@@ -365,18 +366,21 @@ float dos_tex_level() {
   if (u_dos_smooth != 0) return float(int(val)) / 65536.0 + 0.25;
   return float(int((val + (((k + r) & 1) == 0 ? 0x7fffu : 0u)) >> 16));   /* (DOSBox level maps: this phase, the span's own k and row) */
 }
-vec3 dos_gouraud(float lev) {
+vec3 dos_gouraud(float lev, float ramp) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
-  float cc = v_gs.y + v_gs.x * dos_gouraud_level(lev) + 0.5, cmin = -1e9, cmax = 1e9;
+  float cc = ramp >= 0.0 ? ramp + dos_gouraud_level(v_ticm == 4 ? v_gs.x : lev)
+                         : v_gs.y + v_gs.x * dos_gouraud_level(lev);
+  cc += 0.5;
+  float cmin = -1e9, cmax = 1e9;
   int k = int(px), r = int(py);
   uint val = 0u; bool exact = false;
   if (v_texsel > 0) {
     vec4 P[18]; float C[18]; int I[18]; ivec2 V[20]; int CF[20]; int n = 0, m = 0, s = v_texsel - 1, L1 = int(lev) + 1;
     for (int t = 0; t < 16; t++) {
       int b = s + 3 * t;
-      if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, g); I[0] = b; n = 1; }
-      P[n] = dos_gclip(b + 1); C[n] = dos_gshade(b + 1, g); I[n] = b + 1; n++;
-      if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, g); I[n] = b + 2; n++; break; }
+      if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, g, ramp); I[0] = b; n = 1; }
+      P[n] = dos_gclip(b + 1); C[n] = dos_gshade(b + 1, g, ramp); I[n] = b + 1; n++;
+      if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, g, ramp); I[n] = b + 2; n++; break; }
     }
     cmin = 1e9; cmax = -1e9; bool near_clipped = false;
     for (int i = 0; i < n; i++) {
@@ -490,7 +494,7 @@ void main() {
      * quarter cm; 1.6 m at 640 x 480) is drawn - DOSBox REC1: the rock beside the perched external camera is cut away,
      * the rock behind it shows. The cockpit has its own (8, 0x10626) */
     if (v_pit == 0 && kind >= 1 && kind <= 3 && u_dos_near > 0 && u_dos_ortho == 0 && -v_viewpos.z * 4.0 <= float(u_dos_near)) discard;
-    if (kind == 0) { if (v_texsel > 0) dos_gouraud(0.0); o_color = vec4(dos_colour(base), 1.0); return; }   /* (the walk's coverage: 0x6da0c) */
+    if (kind == 0) { if (v_texsel > 0) dos_gouraud(0.0, -1.0); o_color = vec4(dos_colour(base), 1.0); return; }   /* (the walk's coverage: 0x6da0c) */
     if (kind == 4) {
       if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, -1.0, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
       dos_tex_level(); vec4 tb = dos_tfetch(); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
@@ -503,10 +507,18 @@ void main() {
     if ((v_pstart & 0x40000000) != 0 ? (v_pstart & 0x20000000) != 0 : nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0) discard;   /* (the vertex stage's 0x4d3c9 when it found the polygon's first corner) */
     if (kind == 1 || (kind == 2 && v_texsel < 0 && ((-v_texsel) & u_notex) != 0)) {
       float lev = dos_polygon_level(nf, nl > 0.0, C);
-      if (kind == 1 && v_texsel > 0) dos_gouraud(lev);   /* (0x6e703's coverage) */
-      o_color = vec4(dos_colour(base + lev), 1.0); return;
+      int index = int(base + lev);
+      if (kind == 1 && v_texsel > 0) {
+        /* MW2.EXE 0x4966e selects the span renderer from the shaded face index. */
+        bool solid = index < 0x30 || (index >= 0x60 && index <= 0x7f) ||
+                     index == 0xea || index == 0xd0 || index == 0xdf;
+        vec3 ramp_colour = dos_gouraud(lev, solid ? -1.0 : float(index & 0xf0));
+        if (!solid) { o_color = vec4(ramp_colour, 1.0); return; }
+        if (u_dos_fogpal != 0 && index == 0xd0) index = 0xdf;
+      }
+      o_color = vec4(dos_colour(float(index)), 1.0); return;
     }
-    if (kind == 3) { o_color = vec4(dos_gouraud(dos_polygon_level(nf, nl > 0.0, C)), 1.0); return; }
+    if (kind == 3) { o_color = vec4(dos_gouraud(dos_polygon_level(nf, nl > 0.0, C), -1.0), 1.0); return; }
     /* the vertices' levels across the polygon (0x4f6c8), in screen space. The light pass after the texel spans (MW2.EXE
      * 0x7bd2c, 0x7deb4) steps a 16.16 level from the left edge to the right and reads its integer part (truncated, with
      * the dither) */

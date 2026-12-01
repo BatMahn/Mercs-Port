@@ -112,11 +112,15 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
   mean RGB error in the same left-hand cockpit crop falls from 22.27 to 20.90 in MED1 and from 1.60 to 1.39 in LUT1.
 - **Flat polygons under point lights.** DOS calculates a single level from the face normal and the polygon's first
   corner (0x4fa4c → 0x4d20e). The renderer uses that corner and the integer cosine for both LITE and MLIT sources.
-  A wall lit at its first corner now takes palette entry 238 across the face for either source.
+  A wall lit at its first corner takes palette entry 110 across the face for either source when the material starts at entry 96.
 - **The brightest texture shade.** The span's light pass (0x7bdcd) remaps texels through every LUMA row, including
   level 15. FOG.TBL and STANDARD.TBL both change texels in that row. In REC1's settled external view, the share of
   playfield pixels with a channel more than 32 levels off falls from 48.16% to 11.49%. REC2's near-matched
   external camera gives 70.32% → 23.05%. Both comparisons use rows 31–448 at 640 × 480.
+- **Untextured lit faces.** The face level selects the span renderer (0x4966e). DOS fills reserved indices with one
+  color. Other indices use a palette ramp, shaded per corner and reversed on fog tables. The REC1 roof fixture
+  now matches DOS palette entry 0x48 at (305, 330), up from 0x46. Mean playfield RGB error falls from 10.98 to
+  7.48 for REC1 and from 15.33 to 14.18 for REC2 with the same captures and crop.
 
 **Still different (open):**
 

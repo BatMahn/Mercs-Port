@@ -35,7 +35,8 @@ What is still open in the Mercenaries port, in plain language.
     and the port draw the same nearby S_1CRIER roof faces. DOS applies FOG.TBL at lighting level 15 and the port had
     skipped that lookup. Restoring it drops mean RGB error in the playfield from 38.72 to 10.98 at 640 × 480.
     A follow-up REC2 capture within 10 cm vertically and 1 cm horizontally of the DOS camera drops mean RGB error
-    from 49.85 to 15.33. Some roof texels and solid grey faces still differ in both scenes.
+    from 49.85 to 15.33. Restoring DOS's per-corner palette shading on untextured lit faces brings those
+    errors to 7.48 and 14.18 respectively. Some roof texels and other surfaces still differ in both scenes.
   - **Every mission crashes at start on one Windows 11 machine** (AMD Radeon RX 9070 XT; status 0xC0000005, access
     violation, campaign and Instant Action alike). Not reproduced; suspected the Direct3D 12 driver building the world
     shaders. Workaround to try: Combat Variables -> GPU -> Vulkan. MERCS-MISSION.LOG in the installation folder holds
@@ -81,8 +82,12 @@ What is still open in the Mercenaries port, in plain language.
     takes 25 to 28 s over seven seeds, at or just before the early edge of DOS's spread. A later trace from the
     first sampled frame recorded the Crab's first actual launch at 26.0 to 34.1 s in four DOSBox runs. The port
     fired at 23.4 to 24.7 s across five fixed frame rates. Weapon 55 was first in both engines and the earliest
-    launches happened at similar positions. The trace leaves open how much of the gap comes from travel and how
-    much comes from the firing decision.
+    launches happened at similar positions. In three DOS runs the Crab slowed near x = -415 m with full throttle,
+    whereas the port crossed that stretch at walking speed. A follow-up DOS trace records two downhill impacts.
+    Replaying the six traced movement segments in the port gives the same two hits on TL1GRAVA and the same four
+    clear moves. DOS AI mechs now use the mean frame velocity for horizontal travel and begin falling on the frame
+    after stepping onto lower terrain. Endpoint rounding still follows the native collision path. The live Crab
+    approach and firing time still differ.
 
   Damage application has been compared hit by hit with DOS (v1.2.0, GRA1, about 1,400 hits) and matches; which weapon
   fired each hit was not logged, so per-weapon damage values are checked only against the port's weapon table.

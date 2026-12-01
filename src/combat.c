@@ -1235,7 +1235,7 @@ void combat_jets_forward(combat_unit *u, int on, float dt, float *hvel)
     if (on && u->jets > 0 && u->jet_fuel > 0 && !u->no_jump && !u->shutdown) *hvel += u->jet_ddy * dt * COMBAT_TICKS_PER_S;
 }
 
-int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
+int combat_jets_from_ground(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground)
 {
     const float g = 0.0296f * g_planet.gravity_g;
     float ticks = dt * COMBAT_TICKS_PER_S, a;
@@ -1274,7 +1274,11 @@ int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
      * (asked at its centre height, 0x10010080: the highest surface within 10 m of the centre, else the highest below) -
      * walked up a slope it is set on it; off anything lower, a downhill step too, it is airborne (+0x78 clear, 0x10019dde)
      * and falls at the planet's gravity until its feet reach the ground: no snap-down */
-    if (!jet && fabsf(u->vy) < 1e-7f && u->y <= u->ground) { u->y = u->ground; u->vy = 0; return 0; }
+    if (!jet && fabsf(u->vy) < 1e-7f && u->y <= previous_ground) {
+        u->y = fmaxf(u->y, u->ground);
+        u->vy = 0;
+        return u->y > u->ground;
+    }
     a = -g;
     if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
     if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;   /* forward thrust: no lift, level glide */
@@ -1296,6 +1300,11 @@ int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
         return 0;
     }
     return 1;
+}
+
+int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
+{
+    return combat_jets_from_ground(u, jetting, dt, rng, u->ground);
 }
 
 void combat_land(combat_unit *u, float vy, unsigned *rng)

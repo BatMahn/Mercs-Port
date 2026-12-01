@@ -423,7 +423,7 @@ static void dos_flat_point_light(glr *renderer, int *passed, int *failed)
         {.x = 450, .y = -450, .z = 1000},
         {.x = 450, .y = 450, .z = 1000}
     };
-    wtb_poly polygon = {.n = 4, .color = 0x1eff, .idx = {0, 1, 2, 3}};
+    wtb_poly polygon = {.n = 4, .color = 0x16ff, .idx = {0, 1, 2, 3}};
     wtb_object object = {.verts = vertices, .vert_count = 4, .polys = &polygon, .poly_count = 1};
     mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
     mech3d model = {.parts = &part, .part_count = 1};
@@ -450,16 +450,66 @@ static void dos_flat_point_light(glr *renderer, int *passed, int *failed)
         }
         gpu_test_draw(renderer, &view, WIDTH, WIDTH);
         gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
-        /* The light is normal to the wall at its first corner, giving
-         * trunc((255 >> 1) * 128 / 1088) = 14 everywhere on the face. */
+        /* The first corner gives trunc((255 >> 1) * 128 / 1088) = 14.
+         * Index 96 + 14 selects the DOS solid fill. */
         unsigned int left = actual[(64 * WIDTH + 48) * 4];
         unsigned int right = actual[(64 * WIDTH + 80) * 4];
-        if (!gpu_test_ok() || left != 238 || right != 238) {
-            fprintf(stderr, "DOS flat %s light: palette %u/%u, expected 238 on both sides\n",
+        if (!gpu_test_ok() || left != 110 || right != 110) {
+            fprintf(stderr, "DOS flat %s light: palette %u/%u, expected 110 on both sides\n",
                     local ? "MLIT" : "LITE", left, right);
             (*failed)++;
         } else (*passed)++;
     }
+}
+
+static void dos_rec1_roof(glr *renderer, const char *archive, int *passed, int *failed)
+{
+    enum { WIDTH = 640, HEIGHT = 480, SAMPLE_X = 305, SAMPLE_Y = 330 };
+    static unsigned char pixels[WIDTH * HEIGHT * 4];
+    static const uint8_t fog_luma[16 * 256] = {1};
+    mech3d_part part = {.pos = {-8600, 3226, -52300}, .yaw = 180};
+    mech3d model = {.parts = &part, .part_count = 1};
+    prj_record record = {0};
+    char error[256] = {0};
+    prj_archive *a = prj_open(archive, error, sizeof error);
+    glr_view camera;
+
+    if (!a || prj_read_named(a, "POLY", "S_1CRSDW", &record) != PRJ_OK ||
+        wtb_parse(record.data, record.size, &part.model)) {
+        fprintf(stderr, "Cannot load the REC1 roof from %s %s\n", archive, error);
+        (*failed)++;
+        goto done;
+    }
+    glr_set_dos(renderer, palette, fog_luma);
+    glr_default_view(&camera);
+    camera.free_cam = 1;
+    camera.vfov = 73.7398f;
+    camera.eye[0] = -7150;
+    camera.eye[1] = 9064;
+    camera.eye[2] = -52300;
+    camera.look_yaw = -90;
+    camera.look_pitch = -79.62f;
+    camera.dos_lpos[1] = 20000;
+    camera.dos_dir = 1;
+    camera.dos_amb = 95;
+    camera.dos_fogdist = 50000;
+    if (glr_set_mech(renderer, &model, palette, slots, 0, 0) < 0) {
+        (*failed)++;
+        goto done;
+    }
+    gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+    gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, pixels);
+    /* DOS's 0x4966e routes material 0x1460 through its fog palette ramp. */
+    unsigned int index = pixels[((HEIGHT - 1 - SAMPLE_Y) * WIDTH + SAMPLE_X) * 4];
+    if (!gpu_test_ok() || index != 0x48) {
+        fprintf(stderr, "DOS REC1 roof: palette 0x%02x, expected 0x48\n", index);
+        (*failed)++;
+    } else (*passed)++;
+
+done:
+    wtb_free(&part.model);
+    prj_record_free(&record);
+    if (a) prj_close(a);
 }
 
 static void office_tower_windows(glr *renderer, const char *archive, int *passed, int *failed)
@@ -656,7 +706,10 @@ int main(int argc, char **argv)
     dos_far_polygons(renderer, &passed, &failed);
     dos_texture_across_eye(renderer, &passed, &failed);
     dos_flat_point_light(renderer, &passed, &failed);
-    if (argc > 1) office_tower_windows(renderer, argv[1], &passed, &failed);
+    if (argc > 1) {
+        dos_rec1_roof(renderer, argv[1], &passed, &failed);
+        office_tower_windows(renderer, argv[1], &passed, &failed);
+    }
     printf("Mercs world renderer: %d passed, %d failed\n", passed, failed);
     glr_destroy(renderer);
     rb_quit();

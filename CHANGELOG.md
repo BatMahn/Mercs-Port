@@ -1,5 +1,13 @@
 # Mercenaries development history
 
+## v1.2.41 — DOS lighting and AI movement — 2026-11-30
+
+- Untextured lit faces use per-corner palette shading where DOS does. Against DOSBox, mean playfield RGB error
+  fell from 10.98 to 7.48 in REC1 and from 15.33 to 14.18 in REC2. The sampled REC1 roof pixel matches DOS.
+- DOS AI mechs move using the mean of their starting and ending velocities. Gravity starts on the frame after
+  they step onto lower terrain. The TRA1 instructor route passes its DOS checkpoint tests. GRA1's ambush timing
+  remains open.
+
 ## v1.2.40 — Office tower window colors — 2026-11-30
 
 - Fixed an office tower window band that changed shade too early in the DOS look. Fog shading now uses the

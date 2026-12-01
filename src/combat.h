@@ -384,6 +384,7 @@ void combat_override(combat_unit *u);
  * Gravity = planet g x 0.0296; the damping divisor is the planet's (not a constant).
  * Returns 1 while airborne. */
 int  combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng);
+int  combat_jets_from_ground(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground);
 /* the vertical displacement (cm) combat_jets would make this frame - for the 3D move test (engine 0x10019310 ->
  * 0x1000b5e0); nothing is changed */
 float combat_jets_dy(const combat_unit *u, int jetting, float dt);

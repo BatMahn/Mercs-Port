@@ -1401,6 +1401,17 @@ static float dos_ai_leg_step(int32_t *rate, int32_t demand, float heading, int t
     return wrap180((float)angle / 65536.0f);
 }
 
+/* DOS 0x31248–0x3129f moves each world axis using the velocity at
+ * the start of the frame plus half its change, in 16.16 cm/tick.
+ * Keep fractional cm here for the port's endpoint and contact rounding. */
+static float dos_ai_travel(float start, float end, int ticks)
+{
+    const float fixed_scale = 65536.0f / 182.0f;
+    int32_t initial = (int32_t)lrintf(start * fixed_scale);
+    int32_t change = (int32_t)lrintf(end * fixed_scale) - initial;
+    return (float)((int64_t)(initial + (change >> 1)) * ticks) / 65536.0f;
+}
+
 static unsigned rnd_ms(unsigned *x);
 static unsigned rnd_ms(unsigned *x) { *x = *x * 1103515245u + 12345u; return (*x >> 16) & 0x7FFF; }
 static float frand_ms(unsigned *x) { return (float)rnd_ms(x) / 32768.0f; }
@@ -2745,7 +2756,9 @@ void msim_step(msim *s, int32_t dt_ms)
                  * grounded frame from the walking speed, so an AI unit's ground thrust never built up */
                 int air = s->units[i].y > s->units[i].ground + 1.0f, freev = air || firing;
                 int dos_mech = msim_dos_int && ac->unit_class == 1;
-                float v0 = m->speed, a0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
+                float v0 = m->speed, across0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
+                float a0 = across0;
+                int move_ticks = sdt == dt ? s->fx_delta_ticks : (int)lrintf(sdt * 182.0f);
                 int revp = ac->unit_class == 4 ? m->reverse : (s->anim_pl && ac->have_anim && s->anim_pl[i].cur == 2);
                 float steer_speed = m->spd_servo;
                 msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, m->throttle, revp ? -0.5f : 1.0f, top,
@@ -2759,10 +2772,9 @@ void msim_step(msim *s, int32_t dt_ms)
                                    * tank, state 2): x2 (0x102473d4) while fuel is left after the burn, else no turn (0x1001a180) */
                 if (dos_mech) {
                     int airborne = s->units[i].y - s->units[i].ground > s->centre_h[i];
-                    int ticks = sdt == dt ? s->fx_delta_ticks : (int)lrintf(sdt * 182.0f);
                     int32_t demand = jets_held ? (int32_t)lrintf(rate * 65536.0f) :
                         airborne || s->units[i].immobile ? 0 : dos_ai_leg_demand(m->turn, steer_speed);
-                    ac->mech.heading = dos_ai_leg_step(&m->dos_leg_rate, demand, hd0, ticks);
+                    ac->mech.heading = dos_ai_leg_step(&m->dos_leg_rate, demand, hd0, move_ticks);
                 } else ac->mech.heading = wrap180(ac->mech.heading + rate * sdt);
                 /* DOS applies walking thrust in the old leg direction before publishing the turn. */
                 if (dos_mech && !freev && s->across)
@@ -2799,7 +2811,7 @@ void msim_step(msim *s, int32_t dt_ms)
                 if (s->air_speed) s->air_speed[i] = spd;
                 h = ac->mech.heading * 3.14159265f / 180.0f;
                 {
-                    float acr = 0.0f, nx, nz;
+                    float acr = 0.0f;
                     if (s->across && s->across[i] != 0.0f) {   /* the velocity across the heading (a contact / impact, the side
                                                                  * jets): x (1 - ticks / 45) on the ground with the jets not
                                                                  * firing, held otherwise; zero under 0.0625 cm/tick (0x10019310,
@@ -2809,8 +2821,16 @@ void msim_step(msim *s, int32_t dt_ms)
                         acr = 0.5f * (a1 + s->across[i]);
                         if (fabsf(s->across[i]) < 0.0625f * 182.0f) s->across[i] = 0;
                     }
-                    nx = (float)ac->mech.origin[0] + (sinf(h) * spd + cosf(h) * acr) * sdt;
-                    nz = (float)ac->mech.origin[2] + (cosf(h) * spd - sinf(h) * acr) * sdt;
+                    float vx = sinf(h) * spd + cosf(h) * acr;
+                    float vz = cosf(h) * spd - sinf(h) * acr;
+                    float dx = vx * sdt, dz = vz * sdt;
+                    if (dos_mech) {
+                        float previous = hd0 * 3.14159265f / 180.0f;
+                        dx = dos_ai_travel(sinf(previous) * v0 + cosf(previous) * across0, vx, move_ticks);
+                        dz = dos_ai_travel(cosf(previous) * v0 - sinf(previous) * across0, vz, move_ticks);
+                    }
+                    float nx = (float)ac->mech.origin[0] + dx;
+                    float nz = (float)ac->mech.origin[2] + dz;
                     if (s->contact_frac) {   /* the sub-cm rest of the last contact projection */
                         nx += s->contact_frac[i][0]; nz += s->contact_frac[i][1];
                         s->contact_frac[i][0] = s->contact_frac[i][1] = 0;
@@ -2950,9 +2970,14 @@ void msim_step(msim *s, int32_t dt_ms)
             }
             if (fixed_unit(ac)) s->units[i].ground = s->units[i].y;   /* 0x100219e0: no translation, no gravity */
             else {
+                float previous_ground = s->units[i].ground;
                 s->units[i].ground = msim_ground(s, (float)ac->mech.origin[0], (float)ac->mech.origin[2], s->units[i].y + (s->centre_h ? s->centre_h[i] : 550.0f));
                 float y3 = s->units[i].y + dy_done;
-                combat_jets(&s->units[i], m->jet, dt, &s->rng);           /* jump jets / falling, on the terrain */
+                /* DOS chooses vertical acceleration before moving (0x3122a),
+                 * then samples the ground at the endpoint for landing (0x3171c). */
+                if (msim_dos_int && ac->unit_class == 1)
+                    combat_jets_from_ground(&s->units[i], m->jet, dt, &s->rng, previous_ground);
+                else combat_jets(&s->units[i], m->jet, dt, &s->rng);
                 if (imp3 && land3)   /* a harmless impact (a ground-like face, the feet in the window) lands it: 0x10019c4e sets
                                       * the feet's height over the ground to -1, so 0x10019e41 stands it on the ground with the
                                       * touch-down's sound and fall damage at the impact's vertical speed, vy 0 */
