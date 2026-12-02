@@ -168,6 +168,45 @@ static void check_downhill_frame(void)
     assert(crab.y < 991.0f && crab.vy < 0.0f);
 }
 
+static unsigned accept_ai_weapon(void *ctx, unsigned bound)
+{
+    *(unsigned *)ctx = bound;
+    return 0;
+}
+
+static void check_ai_heat_cutoff(void)
+{
+    /* The traced GRA1 Crab uses behavior 0, cutoff 48. Its large laser adds 4. */
+    combat_unit crab = {.weapon_count = 1, .hold_fire_above = 48};
+    unsigned roll_bound = 0;
+    crab.weapons[0] = (combat_weapon){.weapon = 55, .location = 1, .state = CW_READY, .ammo = -1};
+    crab.internal[1] = 1;
+    crab.heat = 44;
+    assert(combat_ai_select(&crab, 43000, accept_ai_weapon, &roll_bound) == -1 && roll_bound == 0);
+    crab.heat = 43.99f;
+    assert(combat_ai_select(&crab, 43000, accept_ai_weapon, &roll_bound) == 0 && roll_bound == 2);
+}
+
+static unsigned crab_selector_roll(void *ctx, unsigned bound)
+{
+    unsigned *calls = ctx;
+    assert(bound == 2 && *calls < 2);
+    return (*calls)++ == 0;
+}
+
+static void check_crab_weapon_walk(void)
+{
+    /* OmarDell GRA1 trace, tick 4631: both large lasers pass the
+     * deterministic checks. Roll 1 skips slot 0 and roll 0 picks slot 1. */
+    combat_unit crab = {.weapon_count = 2, .hold_fire_above = 48};
+    unsigned calls = 0;
+    crab.weapons[0] = (combat_weapon){.weapon = 55, .location = 1, .state = CW_READY, .ammo = -1};
+    crab.weapons[1] = crab.weapons[0];
+    crab.internal[1] = 1;
+    assert(combat_ai_select(&crab, 43000, crab_selector_roll, &calls) == 1);
+    assert(crab.ai_sel == 1 && calls == 2);
+}
+
 int main(void)
 {
     size_t i;
@@ -177,6 +216,8 @@ int main(void)
     check_location_survival_items();
     check_loc_level();
     check_downhill_frame();
+    check_ai_heat_cutoff();
+    check_crab_weapon_walk();
     printf("Mercs combat:62 original DOS/Windows heat cases,17 location-loss cases, weapon slots, torso spread and damage levels pass\n");
     return 0;
 }

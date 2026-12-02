@@ -934,6 +934,8 @@ static void ai_next_weapon(combat_unit *u)
 static int ai_choose(combat_unit *u, float distance, unsigned (*rng)(void *ctx, unsigned n), void *ctx)
 {
     int tries, n = u->weapon_count;
+    float heat_limit = u->hold_fire_above > 0 ? u->hold_fire_above : 65.0f;
+    int refire_roll_ticks = g_weapon_timing_dos ? 91 : 90;   /* DOS 0x39d39 */
     if (u->destroyed || u->shutdown || u->offline || n <= 0) return -1;
     if (u->ai_sel < 0 || u->ai_sel >= n) u->ai_sel = 0;
     for (tries = 0; tries < n; tries++) {
@@ -943,8 +945,8 @@ static int ai_choose(combat_unit *u, float distance, unsigned (*rng)(void *ctx, 
         int usable = !combat_weapon_ams(cw->weapon) && cw->state >= 0 && u->internal[cw->location] > 0 && !u->loc_gone[cw->location];
         /* 0x100151a0: 3 inside the minimum range (+0x3c), 2 inside the range, 1 at it, 0 beyond: fires on 1-2 */
         if (usable && distance >= (float)sw->field3c && distance <= range_cm(cw->weapon) &&
-            sw->heat + u->heat < 65.0f && cw->state == CW_READY && cw->ammo != 0 &&
-            rng(ctx, (unsigned)(combat_weapon_refire(cw->weapon) / 90 + 1)) == 0)
+            sw->heat + u->heat < heat_limit && cw->state == CW_READY && cw->ammo != 0 &&
+            rng(ctx, (unsigned)(combat_weapon_refire(cw->weapon) / refire_roll_ticks + 1)) == 0)
             return i;
         ai_next_weapon(u);
     }

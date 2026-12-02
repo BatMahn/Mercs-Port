@@ -277,7 +277,7 @@ static void gameplay_audio(prj_archive *a, sfx *s)
         assert(SND_TABLE[i][0] == MERCS_ORIGINAL_SOUND_RULES[i].id && SND_TABLE[i][3] == MERCS_ORIGINAL_SOUND_RULES[i].rate);
     }
     for (i = 0; i < sizeof MERCS_ORIGINAL_WARNING_CHANCE / sizeof MERCS_ORIGINAL_WARNING_CHANCE[0]; ++i)
-        assert(mercs_motion_enemy_fire_chance((unsigned)i) == MERCS_ORIGINAL_WARNING_CHANCE[i]);
+        assert(mercs_motion_enemy_fire_chance(0, (unsigned)i) == MERCS_ORIGINAL_WARNING_CHANCE[i]);
     for (i = 0; i < sizeof MERCS_ORIGINAL_FORCED_LOCK / sizeof MERCS_ORIGINAL_FORCED_LOCK[0]; ++i)
         assert(mercs_motion_forced_lock(MERCS_ORIGINAL_FORCED_LOCK[i].control,
             MERCS_ORIGINAL_FORCED_LOCK[i].chance, MERCS_ORIGINAL_FORCED_LOCK[i].flags)

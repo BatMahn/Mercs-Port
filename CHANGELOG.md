@@ -1,5 +1,14 @@
 # Mercenaries development history
 
+## v1.2.42 — DOS AI aiming and firing — 2026-12-01
+
+- DOS mech AI uses the mission's heat limit for weapon selection. Direct aim measures elevation from the mech's
+  body center, uses the original discrete torso and pitch inputs, and checks both angles before firing.
+- Entering the target state uses the DOS delay multiplier. Two additional DOS AI profiles now use their original
+  missile-warning and forced-lock chances of 25% and 35%.
+- Added regressions for the GRA1 Crab's heat limit, aim elevation and large-laser selection. GRA1's first-shot
+  timing still varies between DOS and the port.
+
 ## v1.2.41 — DOS lighting and AI movement — 2026-11-30
 
 - Untextured lit faces use per-corner palette shading where DOS does. Against DOSBox, mean playfield RGB error

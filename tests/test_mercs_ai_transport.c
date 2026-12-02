@@ -227,6 +227,41 @@ static void original_gra1_travel(void)
     puts("PASS: six original DOS GRA1 movement segments");
 }
 
+static void gra1_fire_profile(prj_archive *archive)
+{
+    const int old_dos = msim_dos_int;
+    for (int dos = 0; dos <= 1; dos++) {
+        world_actor *actors = NULL;
+        int count, crab = -1;
+        msim *sim = calloc(1, sizeof *sim);
+        msim_dos_int = dos;
+        assert(sim && world3d_actors(archive, "GRA1SCN1", &actors, &count) == 0);
+        for (int i = 0; i < count; i++) if (!strcmp(actors[i].skel, "CRAB")) crab = i;
+        assert(crab >= 0 && actors[crab].ai_gps6 == 0);
+        assert(msim_init(sim, archive, "GRA1SCN1", actors, count) == 0);
+        assert(sim->units[crab].hold_fire_above == (dos ? 48.0f : 65.0f));
+        if (dos) {
+            /* Original GRA1 at tick 457, firing elevation -267418 in Q16. */
+            sim->player[0] = 0;
+            sim->player[2] = -50000;
+            sim->player_unit.y = 513 - sim->player_centre_h;
+            sim->units[crab].y = 5102 - sim->centre_h[crab];
+            observed_sim = sim;
+            observed_actor = crab;
+            step_calls = 0;
+            msim_step(sim, 33);
+            observed_sim = NULL;
+            assert(step_calls == 1 && delivered.has_enemy && delivered.enemy_is_player);
+            assert(fabsf(delivered.enemy_elev - (-267418 / 65536.0f)) < 0.0001f);
+        }
+        msim_free(sim);
+        free(sim);
+        world3d_free_actors(actors, count);
+    }
+    msim_dos_int = old_dos;
+    puts("PASS: GRA1's authored Crab receives the DOS heat cutoff and firing elevation");
+}
+
 static void replay_tra1_instructor(prj_archive *archive)
 {
     /* Original DOS player checkpoints through Nav Delta. Replay the player's
@@ -358,6 +393,7 @@ int main(int argc, char **argv)
     dp_clear_roots(); dp_add_root(argv[2]);
     original_tra1_leg_turn();
     original_gra1_travel();
+    gra1_fire_profile(archive);
     for (i = 0; i < sizeof mercs_ai_transport_fixtures / sizeof mercs_ai_transport_fixtures[0]; i++)
         run_fixture(archive, &mercs_ai_transport_fixtures[i]);
     replay_tra1_instructor(archive);

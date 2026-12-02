@@ -53,13 +53,12 @@ enum {
     MERCS_SOUND_WEAPON_BUSY = 349        /* WEPNBUSY */
 };
 
-/* Windows 0x10026c76 copies field4 from the original behavior table selected
- * by GPS attribute6, not pilot level. 0x100234a9 compares rand(100) to it.
- * Undefined out-of-table authored input does not invent an audible event. */
-static inline int mercs_motion_enemy_fire_chance(unsigned behavior)
+/* Windows 0x10026c76 and DOS 0x2af29 load the GPS6 row's warning chance.
+ * DOS 0x399c3 / 0x39be4 uses two further rows from the original table. */
+static inline int mercs_motion_enemy_fire_chance(int dos, unsigned behavior)
 {
-    static const unsigned char chances[7] = {25, 25, 15, 25, 60, 100, 85};
-    return behavior < 7 ? chances[behavior] : 0;
+    static const unsigned char chances[] = {25, 25, 15, 25, 60, 100, 85, 25, 35};
+    return behavior < (dos ? sizeof chances : 7u) ? chances[behavior] : 0;
 }
 
 /* Mercs Windows0x100639ad retains a successful forced-lock roll only for

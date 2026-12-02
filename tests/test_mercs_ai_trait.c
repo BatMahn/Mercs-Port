@@ -42,6 +42,64 @@ static void check_reaction(const mercs_ai_reaction_case *c)
     }
 }
 
+static void check_dos_fire_pitch(void)
+{
+    static const struct { int dos; float pitch; int fire; } cases[] = {
+        {1, 9.99f, 1}, {1, 10.0f, 0}, {1, -10.0f, 0}, {0, 10.0f, 1}
+    };
+    ai_library lib = {0};
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        ai_mind m;
+        ai_view v = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = 30000};
+        ai_init(&m, AIP_DEFLT);
+        m.state = AI_TARGET;
+        m.rng = 0;
+        m.pitch = cases[i].pitch;
+        v.dos_standard_fire = cases[i].dos;
+        ai_step(&lib, &m, &v, 0.0f);
+        if (m.wants_fire != cases[i].fire || m.rng != 12345u) {
+            fprintf(stderr, "Fire pitch %.2f, DOS %d: expected %d got %d, RNG %u\n",
+                    (double)m.pitch, cases[i].dos, cases[i].fire, m.wants_fire, m.rng);
+            failures++;
+        }
+    }
+    ai_mind m;
+    ai_view v = {.has_enemy = 1, .enemy_bearing = -10.125f, .enemy_elev = -8.125f, .dos_standard_fire = 1};
+    ai_init(&m, -1);
+    m.state = AI_TARGET;
+    ai_step(&lib, &m, &v, 0.0f);
+    if (m.twist_demand != -10.01953125f || m.pitch_demand != -8.0859375f) {
+        fprintf(stderr, "DOS aim input steps: got twist %.6f pitch %.6f\n", (double)m.twist_demand, (double)m.pitch_demand);
+        failures++;
+    }
+}
+
+static void check_target_entry_timer(void)
+{
+    ai_library lib = {0};
+    ai_program *program = &lib.progs[AIP_DEFLT];
+    const ai_view view = {.has_enemy = 1};
+    const int old_dos = ai_dos_int;
+    program->state_count = 2;
+    program->states[0] = AI_IDLE;
+    program->states[1] = AI_TARGET;
+    program->rule_count[0] = 1;
+    program->rules[0] = (ai_rule){.cond = 7, .next_state = AI_TARGET};
+    for (int dos = 0; dos <= 1; dos++) {
+        ai_mind m;
+        ai_init(&m, -1);
+        m.rng = 1;   /* first rand(10) = 8 */
+        ai_post(&m, 7);
+        ai_dos_int = dos;
+        ai_step(&lib, &m, &view, 0.0f);
+        if (m.state != AI_TARGET || m.next_fire != (dos ? 144 : 176)) {
+            fprintf(stderr, "Target entry, DOS %d: state %d, delay %.0f\n", dos, m.state, (double)m.next_fire);
+            failures++;
+        }
+    }
+    ai_dos_int = old_dos;
+}
+
 int main(void)
 {
     size_t i;
@@ -56,6 +114,8 @@ int main(void)
     }
     for(i=0;i<sizeof mercs_ai_reaction_cases/sizeof mercs_ai_reaction_cases[0];i++)
         check_reaction(&mercs_ai_reaction_cases[i]);
+    check_dos_fire_pitch();
+    check_target_entry_timer();
     if(failures) return 1;
     printf("PASS: %zu original GPS5 setup cases and %zu original DOS/Windows attack-reaction cases\n",
            sizeof mercs_ai_setup_cases/sizeof mercs_ai_setup_cases[0],i);

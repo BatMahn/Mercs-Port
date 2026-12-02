@@ -27,6 +27,11 @@ static float g_hit_t, g_push[3], g_hit_at[4];   /* the hit's length along the ex
 static float g_hit_ext;            /* the extension of the last tested move (R walking; msim_can_move) */
 static int g_impact_part = -1;     /* the object of the last msim_world_impact (its first hit) and its centre */
 static float g_impact_at[4];
+/* DOS 0x2af09–0x2af44 reads the GPS6 row, truncates heat percent
+ * times 65 / 100, and selects the lead-aim path for rows 6 and 8. */
+static const struct { unsigned char heat_limit, lead; } dos_ai_fire_profile[] = {
+    {48, 0}, {48, 0}, {65, 0}, {48, 0}, {48, 0}, {48, 0}, {52, 1}, {48, 0}, {48, 1}
+};
 static const msim_nav *find_nav(const msim *s, const char *name)
 {
     int i;
@@ -628,7 +633,10 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         up[q] = '\0';
         s->armed[i] = combat_init(&s->units[i], a, up) == 0;
         s->units[i].unit_class = actors[i].unit_class;
-        s->units[i].hold_fire_above = 65.0f;     /* AI heat discipline: assumed */
+        unsigned behavior = actors[i].ai_gps6;
+        s->units[i].hold_fire_above = msim_dos_int && actors[i].unit_class == 1 &&
+            behavior < sizeof dos_ai_fire_profile / sizeof dos_ai_fire_profile[0]
+            ? dos_ai_fire_profile[behavior].heat_limit : 65.0f;
         /* one position for drawing, collision and simulation (engine object +0x50..+0x58): the unit starts at its spawn
          * point's height (NAVP y) - a turret on a cliff top fires from there, a unit above the ground falls to it */
         s->units[i].y = s->units[i].ground = (float)actors[i].mech.origin[1];
@@ -1090,7 +1098,7 @@ static void group_assign(msim *s, int table, int leader, int who)
     {
         ai_mind *m = &s->minds[pick];
         m->prev_state = m->state; m->state = AI_TARGET; m->target = 1; m->tgt = who;
-        m->next_fire = (float)(rnd_ms(&s->rng) % 10u * 22u);   /* entry 0x10013790 case 2 */
+        m->next_fire = (float)ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u);
         ai_wake(s, pick);
     }
 }
@@ -1357,7 +1365,7 @@ static void node_assign(msim *s, int table, int leader)
         m->node_tgt = tcode;
         m->prev_state = m->state; m->state = st; m->target = st == AI_TARGET; m->tgt = unit && st == AI_TARGET ? (tcode & 0xffff) - 1 : -2;
         m->to_navref = 0;
-        if (st == AI_TARGET) m->next_fire = (float)(rnd_ms(&s->rng) % 10u * 22u);   /* entry 0x10013790 case 2 */
+        if (st == AI_TARGET) m->next_fire = (float)ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u);
         if (st == AI_PATROL) guard_enter(s, m, tcode);                       /* entry case 7 -> 0x10013f00 */
         ai_wake(s, pick);
     }
@@ -2493,6 +2501,9 @@ void msim_step(msim *s, int32_t dt_ms)
                                                           * jump manoeuvres never saw a landing */
         v.pilot_level = ac->ai_level < 1 ? 1 : ac->ai_level > 6 ? 6 : ac->ai_level;   /* Mercs DOS 0x37601: saturate 1..6 */
         v.unit_class = ac->unit_class;
+        v.dos_standard_fire = msim_dos_int && ac->unit_class == 1 &&
+            ac->ai_gps6 < sizeof dos_ai_fire_profile / sizeof dos_ai_fire_profile[0] &&
+            !dos_ai_fire_profile[ac->ai_gps6].lead;
         v.charge_flee_threshold = ai_mercs_gps5_threshold(ac->ai_gps5, 0);
         v.weapon_range = combat_max_range(&s->units[i]);
         v.is_leader = ac->leader;
@@ -2623,6 +2634,15 @@ void msim_step(msim *s, int32_t dt_ms)
             }
         }
     star_done:
+        if (v.dos_standard_fire && v.has_enemy) {
+            /* DOS's cached firing elevation is measured from the body
+             * center (0x350fc / 0x354cf), including for a fixed target point. */
+            float delta[3];
+            float center = s->centre_h ? s->centre_h[i] : 550.0f;
+            float height = v.enemy_height + s->units[i].ground - s->units[i].y - center;
+            if (enemy_who >= -1 && msim_lock_delta(s, i, enemy_who, delta)) height = delta[1];
+            v.enemy_elev = atan2f(height, fmaxf(v.enemy_dist, 1.0f)) * 180.0f / 3.14159265f;
+        }
         v.speed_kmh = fabsf(m->speed) * 0.036f;   /* actual speed */
         if (s->powered_down && s->powered_down[i] && m->state == AI_REST) {
             /* A unit resting under a hold node (state 10) keeps its senses: its rules run, so a sighting is posted to
@@ -4016,7 +4036,7 @@ static void combat_step(msim *s, float dt)
             int lock_target = who == -3 && nt == 4 ? MSIM_TGT_THING(m->node_tgt & 0xffff) : who;
             if (!msim_lock_delta(s, i, lock_target, lock_delta)) wid = -1;
             if (!mercs_motion_forced_lock(s->actors[i].gps_control,
-                    mercs_motion_enemy_fire_chance(s->actors[i].ai_gps6), (unsigned)m->lock)) {
+                    mercs_motion_enemy_fire_chance(msim_dos_int, s->actors[i].ai_gps6), (unsigned)m->lock)) {
             m->lock &= ~0x80;
             if (wid >= 0 && msim_weapon_guided(wid)) {
                 float lx = lock_delta[0], dy = lock_delta[1], lz = lock_delta[2];
@@ -6565,7 +6585,7 @@ int msim_enemy_fire_notice(msim *s, int actor, int target)
 {
     int chance;
     if (!s || !s->actors || actor < 0 || actor >= s->actor_count) return 0;
-    chance = mercs_motion_enemy_fire_chance(s->actors[actor].ai_gps6);
+    chance = mercs_motion_enemy_fire_chance(msim_dos_int, s->actors[actor].ai_gps6);
     /* Original 0x100234a9 draws once, even for a non-player target.
      * Its caller already established an accepted guided firing decision. */
     if ((int)(rnd_ms(&s->rng) % 100u) >= chance) return 0;

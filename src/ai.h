@@ -109,6 +109,7 @@ typedef struct {
     int   leader_ok;         /* ref 0x2201: my leader (another unit) */
     float leader_dist;
     float enemy_elev;        /* elevation from my origin to the target's origin, degrees (up +) */
+    int   dos_standard_fire; /* use the DOS direct-aim pitch gate */
     int   contact;           /* touching another mech (controller +0xa4, 0x10020e00) */
     int   out_of_weapons;    /* 0x10020880: no weapon with ammunition / working */
     int   moving;            /* controller +0x88 != 0 (0x1001ea40's out-of-weapons test) */
@@ -204,6 +205,10 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int (*s
  * floored) */
 extern int ai_dos_int;
 float ai_nav_turn(float err);
+/* Target-state entry randomizes the first decision (DOS 0x2c68a,
+ * Windows 0x10013790). Later decisions have their own 22-tick interval. */
+static inline unsigned ai_target_entry_ticks(int dos, unsigned roll)
+{ return roll * (dos ? 18u : 22u); }
 /* one AI step: evaluate the current state's rules, then move per state. dt in seconds. */
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt);
 

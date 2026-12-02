@@ -86,8 +86,15 @@ What is still open in the Mercenaries port, in plain language.
     whereas the port crossed that stretch at walking speed. A follow-up DOS trace records two downhill impacts.
     Replaying the six traced movement segments in the port gives the same two hits on TL1GRAVA and the same four
     clear moves. DOS AI mechs now use the mean frame velocity for horizontal travel and begin falling on the frame
-    after stepping onto lower terrain. Endpoint rounding still follows the native collision path. The live Crab
-    approach and firing time still differ.
+    after stepping onto lower terrain. Endpoint rounding still follows the native collision path. A later GRA1 trace
+    also verified the Crab's heat cutoff of 48 and the direct-aim pitch gate. DOS mech AI now uses the authored heat
+    cutoff and checks pitch before selecting a weapon on the direct-aim path. Direct aim uses the body's center and
+    the original discrete torso and pitch inputs. Target-state entry now uses DOS's
+    18-tick multiplier. In the OmarDell DOSBox capture, the Crab enters large-laser range at 23.9 s and fires at
+    28.8 s after the first sampled frame. Two earlier in-range decisions reach weapon selection without reaching
+    the line-of-sight check. A second OmarDell trace captures the two ready large lasers in slot order. A roll of 1
+    skips the first slot and 0 selects the next, which the native selector reproduces. DOS draws from a shared
+    127-entry random table. The port's random streams and the live first-shot timing still differ.
 
   Damage application has been compared hit by hit with DOS (v1.2.0, GRA1, about 1,400 hits) and matches; which weapon
   fired each hit was not logged, so per-weapon damage values are checked only against the port's weapon table.

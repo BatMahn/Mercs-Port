@@ -4376,6 +4376,7 @@ static int load(glr *r, prj_archive *ma, prj_archive *ta, int ati, const char *r
                                   g_edition == PORTCFG_ED_3DFX ? COMBAT_PROFILE_3DFX :
                                   g_edition == PORTCFG_ED_D3D ? COMBAT_PROFILE_TITANIUM : COMBAT_PROFILE_RETAIL);
         fx_set_timing(g_edition == PORTCFG_ED_DOS);
+        msim_dos_int = g_edition == PORTCFG_ED_DOS;
         g_sim_ok = msim_init(&g_sim, ma, scene, g_actors, g_actor_count) == 0;
         sfx_set_world(g_sfx, g_sim.sound_range_m, g_edition == PORTCFG_ED_DOS ? 182 : 181);
         if (g_sim_ok && !g_drop_tex) music_start(g_sim.music_track);   /* with the drop screen: when it fades (main loop) */

@@ -57,8 +57,8 @@
  *     line); here the AI torso is taken to track instantly within its MGEO twist limit, aiming
  *     at the target's current position (no lead). The GPS "250" values are AI ranges (m), not skill.
  *   - arm actuator / sensor criticals damage the player's cockpit displays (0x1001e670): no HUD yet
- *   - AI heat discipline (engine 0x100232b0): a weapon fires only if current heat + its heat
- *     per projectile < 65 (hold_fire_above = 65 for AI, 0 for a human pilot)
+ *   - AI heat discipline (engine 0x100232b0): current heat plus shot heat must stay
+ *     below the AI controller's cutoff (65 by default, 0 for human pilots)
  */
 #ifndef MW2_COMBAT_H
 #define MW2_COMBAT_H
@@ -164,7 +164,7 @@ typedef struct {
     int           display_hits5;     /* critical 5700: the same roll at 5 in 10 per instrument (0x1001e670 flag 1) */
     float         throttle_frac;     /* current throttle 0..1 of full, set by the mover: walking heats the mech by
                                         frac/64 x dissipation x 6.4 once per frame (0x1001aac8; 30 fps assumed) */
-    float         hold_fire_above;  /* 0 = fire freely (a human pilot); AI: 65 (assumed) */
+    float         hold_fire_above;  /* AI heat cutoff; 0 for human pilots */
     int           ai_sel;           /* AI: the selected weapon slot (engine unit +0xac) */
     int           ai_trigger;       /* AI: the fire input as the AI left it (controller +0x25), seen by the next frame's
                                        weapon step (0x1001a180 runs 0x100437a0 before the AI, 0x10011c50) */

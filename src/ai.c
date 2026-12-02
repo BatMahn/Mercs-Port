@@ -514,7 +514,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                     if (from == AI_TARGET && m->state == AI_GODIRECT) m->target = m->to_navref ? 0 : m->target;
                     if (m->state == AI_TARGET) {   /* entry 0x10013790 case 2: next fire decision rand(10) x 22 ticks on; leaving
                                                     * patrol (7) with no nav assigned, a 30 m nav point here (0x1001cab0) */
-                        m->next_fire = (float)(ai_rand(m, 10) * 22u);
+                        m->next_fire = (float)ai_target_entry_ticks(ai_dos_int, ai_rand(m, 10));
                         if (from == AI_PATROL && v->unit_led && !m->nav_ok) { m->nav_ok = 1; m->nav_x = v->self_x; m->nav_z = v->self_z; }
                     }
                 }
@@ -581,6 +581,13 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
             float aim = wrap180(v->enemy_bearing - v->heading);
             m->twist_demand = aim;
             m->pitch_demand = v->enemy_elev > 60.0f ? 60.0f : v->enemy_elev < -60.0f ? -60.0f : v->enemy_elev;
+            if (v->dos_standard_fire) {
+                /* DOS 0x2c3d0 / 0x2c3f4 convert angles to signed input
+                 * steps before publishing the torso and pitch demands. */
+                const float twist_step = 45.0f / 256.0f, pitch_step = 15.0f / 256.0f;
+                m->twist_demand = truncf(aim / twist_step) * twist_step;
+                m->pitch_demand = truncf(m->pitch_demand / pitch_step) * pitch_step;
+            }
             /* fire decision (0x100231a0): when +0x15a is due, r = rand(+0x158) sets the next decision r x 22 ticks on;
              * fires only with the LAGGED twist within 10 deg of the bearing, r == 0, a target other than the player
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
@@ -588,7 +595,11 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
             if (m->next_fire <= 0) {
                 unsigned r = ai_rand(m, (unsigned)(v->skill > 0 ? v->skill : 1) + 1u);
                 m->next_fire = (float)(r * 22u);
-                if (fabsf(aim - m->twist) < 10.0f && (v->enemy_is_player || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
+                /* DOS direct aim (0x39b0f–0x39b39) requires both errors
+                 * inside ten degrees before the non-player target roll. */
+                if (fabsf(aim - m->twist) < 10.0f &&
+                    (!v->dos_standard_fire || fabsf(v->enemy_elev - m->pitch) < 10.0f) &&
+                    (v->enemy_is_player || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {
             m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;

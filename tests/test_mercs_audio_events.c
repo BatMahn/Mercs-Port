@@ -135,10 +135,12 @@ static void guided_fire_events(void)
 {
     msim *s = calloc(1, sizeof *s);
     world_actor actor = {0}; combat_unit unit = {0}; ai_mind mind = {0};
+    static const int dos_extra_chances[] = {25, 35};
+    const int old_dos = msim_dos_int;
     int behavior, target, n;
     assert(s); s->actors = &actor; s->units = &unit; s->minds = &mind; s->actor_count = 1;
     s->on_sound = simulator_sound;
-    for (behavior = 0; behavior < 7; ++behavior)
+    for (behavior = 0; behavior < 9; ++behavior)
         for (target = -1; target <= 0; ++target)
             for (n = 0; n < 100; ++n) {
                 unsigned seed, next, roll;
@@ -150,9 +152,12 @@ static void guided_fire_events(void)
                     if (roll == (unsigned)n) break;
                 }
                 actor.ai_gps6 = (uint8_t)behavior; actor.gps_control = 2;
-                s->rng = seed; mind.lock = 0; unit.lock_target = -2; audio_count = 0;
-                {
-                    int expected = n < MERCS_ORIGINAL_WARNING_CHANCE[behavior];
+                for (int dos = 0; dos <= 1; dos++) {
+                    const int chance = behavior < 7 ? MERCS_ORIGINAL_WARNING_CHANCE[behavior] :
+                        dos ? dos_extra_chances[behavior - 7] : 0;
+                    int expected = n < chance;
+                    msim_dos_int = dos;
+                    s->rng = seed; mind.lock = 0; unit.lock_target = -2; audio_count = 0;
                     assert(msim_enemy_fire_notice(s, 0, target) == expected);
                     assert(audio_count == (expected && target == -1));
                     assert(mind.lock == (expected ? 0x80 : 0));
@@ -161,8 +166,9 @@ static void guided_fire_events(void)
                     if (audio_count) assert(audio[0].id == 92 && !audio[0].positional);
                 }
             }
+    msim_dos_int = old_dos;
     free(s);
-    puts("PASS: 1,400 native guided-fire probability/target events use one roll for original GPS6 audio and forced lock.");
+    puts("PASS: 3,600 DOS/Windows guided-fire probability and target checks use one roll for GPS6 audio and forced lock.");
 }
 
 int main(void)
