@@ -101,6 +101,7 @@ struct glr {
     /* the DOS edition */
     int    dos;
     int    dos_fogpal;   /* the LUMA table is a fog table (its [0][0] not 0) */
+    int    dos_dark_textures_flat;
     rb_tex dos_tex;                         /* 256 x 17: rows 0-15 the LUMA table (as indices), row 16 the palette (RGB) */
     rb_tex map_palette;
     int    pit_present;  /* actor layer contains the separate cockpit subtree */
@@ -1055,6 +1056,10 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                          * 1-pixel lines). Its fan start too, so the vertex stage grows it and dos_gouraud trims it to that walk */
                         if (r->dos && !model->extended && !tk4 && !part->tint && batch == GLR_SLOTS && poly_col[0] < 1.5f) f[11] = (float)(pfirst + 1);
                         if (tik == 1 && batch >= GLR_TI && batch < GLR_TB) f[11] = (float)-k2cls;   /* (textured kinds 5-7: their switch class) */
+                        /* For DOS types 5 and 6, mask 0x4 sits above the texture switch class and enables the dark-face flat fill. */
+                        if (r->dos && r->dos_dark_textures_flat && !model->extended && !part->tint &&
+                            batch < GLR_SLOTS && ((q->color >> 12) == 5 || (q->color >> 12) == 6))
+                            f[11] = (float)-(notex_cls | 4);
                         if (batch < GLR_SLOTS && model->extended && !ti) {
                             /* the ATi Rage edition's path per colour type (ATi MW2.DLL dispatcher 0x100281f0 -> 0x1002dcb0, as
                              * 3Dfx 0x10026e80 -> 0x1002c880): its 4th argument (perspective) 1 for types 5, 6, 9, 10, 11 ->
@@ -1797,6 +1802,7 @@ void glr_set_dos(glr *r, const uint8_t pal[256][3], const uint8_t *luma)
     uint8_t (*img)[256][4] = r->dos_img;
     int x, y;
     r->dos = pal != NULL;
+    r->dos_dark_textures_flat = 0;
     r->dos_fogpal = luma && luma[0] != 0;   /* Mercs 0x49d06: [0xb3f6c] = the table's first byte */
     glr_use_variant(r, r->dos);
     if (!pal) return;
@@ -1806,6 +1812,11 @@ void glr_set_dos(glr *r, const uint8_t pal[256][3], const uint8_t *luma)
     rb_texture(0, r->dos_tex);
     rb_tex_image(r->dos_tex, 256, 17, img, 0);
     rb_tex_wrap(r->dos_tex, RB_CLAMP_TO_EDGE, RB_CLAMP_TO_EDGE);
+}
+
+void glr_set_dos_dark_textures_flat(glr *r, int enabled)
+{
+    r->dos_dark_textures_flat = enabled;
 }
 
 static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h);

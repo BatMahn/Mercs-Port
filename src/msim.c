@@ -32,6 +32,12 @@ static float g_impact_at[4];
 static const struct { unsigned char heat_limit, lead; } dos_ai_fire_profile[] = {
     {48, 0}, {48, 0}, {65, 0}, {48, 0}, {48, 0}, {48, 0}, {52, 1}, {48, 0}, {48, 1}
 };
+
+static int32_t msim_ticks_at(int64_t elapsed_ms)
+{
+    return (int32_t)(elapsed_ms * 182 / 1000);
+}
+
 static const msim_nav *find_nav(const msim *s, const char *name)
 {
     int i;
@@ -371,7 +377,8 @@ int msim_command(msim *s, int point, int order, int target)
         m->tgt = order == MSIM_CMD_ATTACK && target >= 0 ? target : -2;
         m->state = order; m->target = order == MSIM_CMD_ATTACK;
         m->lock_bits = order == MSIM_CMD_ATTACK ? 1 : order == MSIM_CMD_JOIN || order == MSIM_CMD_SHUTDOWN ? 3 : 2;
-        if (order == MSIM_CMD_ATTACK) m->next_fire = (float)(rnd_ms(&s->rng) % 10u * 18u); /* DOS0x2c604 */
+        if (order == MSIM_CMD_ATTACK)    /* DOS0x2c604 */
+            ai_set_fire_delay(m, msim_dos_int, msim_ticks_at(s->now), rnd_ms(&s->rng) % 10u * 18u);
         if (s->defend_leg) s->defend_leg[a] = 0;
         if (order == MSIM_CMD_DEFEND) guard_enter(s, m, code);
         if (order == MSIM_CMD_SHUTDOWN) { if (s->powered_down) s->powered_down[a] = 1; }
@@ -1098,7 +1105,8 @@ static void group_assign(msim *s, int table, int leader, int who)
     {
         ai_mind *m = &s->minds[pick];
         m->prev_state = m->state; m->state = AI_TARGET; m->target = 1; m->tgt = who;
-        m->next_fire = (float)ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u);
+        ai_set_fire_delay(m, msim_dos_int, msim_ticks_at(s->now),
+                          ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u));
         ai_wake(s, pick);
     }
 }
@@ -1365,7 +1373,8 @@ static void node_assign(msim *s, int table, int leader)
         m->node_tgt = tcode;
         m->prev_state = m->state; m->state = st; m->target = st == AI_TARGET; m->tgt = unit && st == AI_TARGET ? (tcode & 0xffff) - 1 : -2;
         m->to_navref = 0;
-        if (st == AI_TARGET) m->next_fire = (float)ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u);
+        if (st == AI_TARGET) ai_set_fire_delay(m, msim_dos_int, msim_ticks_at(s->now),
+                                              ai_target_entry_ticks(msim_dos_int, rnd_ms(&s->rng) % 10u));
         if (st == AI_PATROL) guard_enter(s, m, tcode);                       /* entry case 7 -> 0x10013f00 */
         ai_wake(s, pick);
     }
@@ -1397,13 +1406,24 @@ static int32_t dos_ai_leg_demand(float turn, float speed)
     return (int32_t)(((int64_t)demand * cosine + (1LL << 28)) >> 29);
 }
 
-/* DOS 0x30d0c steps the 54-tick servo (0x5c20c), then 0x3194d
- * integrates the new rate with integer division toward zero. */
+/* DOS 0x5c20c multiplies in 32 bits and divides toward zero. */
+static int32_t dos_servo_step(int32_t value, int32_t demand, int ticks, int time_constant)
+{
+    int32_t diff = (int32_t)((uint32_t)demand - (uint32_t)value);
+    int32_t advance = (int32_t)((uint32_t)diff * (uint32_t)ticks) / time_constant;
+    return (diff < 0 ? advance <= diff : advance >= diff) ? demand : (int32_t)((uint32_t)value + (uint32_t)advance);
+}
+
+float msim_dos_aim_servo(float value, float demand, int ticks, int time_constant)
+{
+    return (float)dos_servo_step((int32_t)lrintf(value * 65536.0f),
+                                (int32_t)lrintf(demand * 65536.0f), ticks, time_constant) / 65536.0f;
+}
+
+/* DOS 0x30d0c steps the 54-tick servo, then 0x3194d integrates its rate. */
 static float dos_ai_leg_step(int32_t *rate, int32_t demand, float heading, int ticks)
 {
-    int32_t diff = demand - *rate;
-    int32_t advance = (int32_t)((uint32_t)diff * (uint32_t)ticks) / 54;
-    *rate = (diff < 0 ? advance <= diff : advance >= diff) ? demand : *rate + advance;
+    *rate = dos_servo_step(*rate, demand, ticks, 54);
     int32_t angle = (int32_t)lrintf(heading * 65536.0f);
     angle += (int32_t)((uint32_t)*rate * (uint32_t)ticks) / 182;
     return wrap180((float)angle / 65536.0f);
@@ -2144,7 +2164,7 @@ static int test_floor(const msim *s, float x, float z, float *lo, float *hi);
 int msim_fx_ticks_for_step(const msim *s, int32_t dt_ms)
 {
     if (dt_ms <= 0) return 0;
-    return (int32_t)((((int64_t)s->now + dt_ms) * 182 / 1000) - ((int64_t)s->now * 182 / 1000));
+    return msim_ticks_at((int64_t)s->now + dt_ms) - msim_ticks_at(s->now);
 }
 int msim_fall_step(msim *s, int actor, mech3d *m, int32_t ticks)
 {
@@ -2204,6 +2224,7 @@ void msim_step(msim *s, int32_t dt_ms)
      * truncate each float dt independently. Other physics remains float-based. */
     s->fx_delta_ticks = msim_fx_ticks_for_step(s, dt_ms);
     s->now += dt_ms;
+    const int32_t now_tick = msim_ticks_at(s->now);
     if (s->paths && s->world) paths_step(s);
     if (s->player_vertical && !s->player_unit.body_detached) {   /* tools without their own player physics: stand the player on the terrain */
         int was_wreck = s->player_unit.destroyed && !s->player_unit.intact_out;
@@ -2342,6 +2363,7 @@ void msim_step(msim *s, int32_t dt_ms)
     for (i = 0; s->minds && s->ai_ok && i < s->actor_count; i++) {
         world_actor *ac = &s->actors[i];
         ai_mind *m = &s->minds[i];
+        const int dos_mech = msim_dos_int && ac->unit_class == 1;
         ai_view v;
         int cur = ac->table < s->logic.table_count ? s->logic.current[ac->table] : -1, prog;
         world_actor *l = group_leader(s, ac->table);
@@ -2436,6 +2458,7 @@ void msim_step(msim *s, int32_t dt_ms)
             (void)kk;   /* 0x400 / 0x800 power-down (states 10 / 11) not applied yet: the port's AI has no rest / wake path */
         }
         memset(&v, 0, sizeof v);
+        v.now_tick = now_tick;
         v.heading = ac->mech.heading;
         v.heat = s->units[i].heat;
         v.range_c = ac->ai_range[0]; v.range_a = ac->ai_range[1]; v.range_b = ac->ai_range[2];   /* GPS (engine 0x10012000) */
@@ -2501,7 +2524,7 @@ void msim_step(msim *s, int32_t dt_ms)
                                                           * jump manoeuvres never saw a landing */
         v.pilot_level = ac->ai_level < 1 ? 1 : ac->ai_level > 6 ? 6 : ac->ai_level;   /* Mercs DOS 0x37601: saturate 1..6 */
         v.unit_class = ac->unit_class;
-        v.dos_standard_fire = msim_dos_int && ac->unit_class == 1 &&
+        v.dos_standard_fire = dos_mech &&
             ac->ai_gps6 < sizeof dos_ai_fire_profile / sizeof dos_ai_fire_profile[0] &&
             !dos_ai_fire_profile[ac->ai_gps6].lead;
         v.charge_flee_threshold = ai_mercs_gps5_threshold(ac->ai_gps5, 0);
@@ -2644,6 +2667,13 @@ void msim_step(msim *s, int32_t dt_ms)
             v.enemy_elev = atan2f(height, fmaxf(v.enemy_dist, 1.0f)) * 180.0f / 3.14159265f;
         }
         v.speed_kmh = fabsf(m->speed) * 0.036f;   /* actual speed */
+        if (dos_mech) {
+            /* GRA1 0x30cf6 / 0x30d01: the controller applies the previous
+             * AI callback's demand before the next fire decision. */
+            float limit = s->twist_limit ? s->twist_limit[i] : 90.0f;
+            m->twist = msim_dos_aim_servo(m->twist, fmaxf(-limit, fminf(limit, m->twist_demand)), s->fx_delta_ticks, 109);
+            m->pitch = msim_dos_aim_servo(m->pitch, m->pitch_demand, s->fx_delta_ticks, 36);
+        }
         if (s->powered_down && s->powered_down[i] && m->state == AI_REST) {
             /* A unit resting under a hold node (state 10) keeps its senses: its rules run, so a sighting is posted to
              * its leader, whose group assignment (DOS 0x2dc1c: members in any state but 2 / 3, powered down included)
@@ -2710,7 +2740,10 @@ void msim_step(msim *s, int32_t dt_ms)
         if (s->units[i].shutdown || s->units[i].immobile || fixed_unit(ac)) m->throttle = 0;
         if (fixed_unit(ac)) { m->turn = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0; }
         const int starting = s->online_at && s->now < s->online_at[i];
-        if (starting) { m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; }   /* still starting up: no jets either (0x1001a180) */
+        if (starting) {
+            m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0;
+            if (dos_mech) m->twist_demand = m->pitch_demand = 0.0f;
+        }
         /* DOS 0x2813c tests moves only in controller states 2 (online)
          * and 4 (destroyed, handled above). Ground following still runs. */
         const int collide = !msim_dos_int ||
@@ -2719,16 +2752,16 @@ void msim_step(msim *s, int32_t dt_ms)
             float gb = m->state == AI_ATTACK || m->state == AI_TARGET ? v.enemy_bearing : (v.has_goal ? v.goal_bearing : ac->mech.heading);
             avoid_obstacles(s, i, m, gb, dt);
         }
-        {   /* aim servos (0x1003b7e0, see ai.h): twist T = 0.6 s x 181 = 108.6 ticks toward the demand clamped to the MGEO
+        if (!dos_mech) {   /* aim servos (0x1003b7e0, see ai.h): twist T = 0.6 s x 181 = 108.6 ticks toward the demand clamped to the MGEO
              * limit (0x1001a180), pitch T = 0.2 s = 36.2 ticks; value += dt x (target - value) / T, no overshoot */
             float lim = s->twist_limit ? s->twist_limit[i] : 90.0f, tw = m->twist_demand, ticks = dt * 182.0f;
             float kt = ticks / 108.6f, kp = ticks / 36.2f;
             if (lim < 360.0f) { if (tw > lim) tw = lim; if (tw < -lim) tw = -lim; }
             m->twist += (tw - m->twist) * (kt < 1.0f ? kt : 1.0f);
             m->pitch += (m->pitch_demand - m->pitch) * (kp < 1.0f ? kp : 1.0f);
-            ac->mech.twist = m->twist;   /* drawn, and the weapon mounts follow it */
-            mech3d_set_aim(&ac->mech,m->pitch,s->aim && s->aim[i].ok?s->aim[i].conv.value:50000);
         }
+        ac->mech.twist = m->twist;   /* drawn, and the weapon mounts follow it */
+        mech3d_set_aim(&ac->mech,m->pitch,s->aim && s->aim[i].ok?s->aim[i].conv.value:50000);
         {
             float kmh, rate, h, spd, top = ac->speed * s->units[i].speed_gain;
             /* the throttle -> speed chain (msim_drive_step: servos +0x44 / +0x24 and the velocity approach, 0x1001a180 /
@@ -2775,7 +2808,6 @@ void msim_step(msim *s, int32_t dt_ms)
                  * player's rule, glview: "Jet terminal speed", "Airborne velocity held"). The port had restarted every
                  * grounded frame from the walking speed, so an AI unit's ground thrust never built up */
                 int air = s->units[i].y > s->units[i].ground + 1.0f, freev = air || firing;
-                int dos_mech = msim_dos_int && ac->unit_class == 1;
                 float v0 = m->speed, across0 = s->across ? s->across[i] : 0.0f, hd0 = ac->mech.heading;
                 float a0 = across0;
                 int move_ticks = sdt == dt ? s->fx_delta_ticks : (int)lrintf(sdt * 182.0f);
@@ -2995,7 +3027,7 @@ void msim_step(msim *s, int32_t dt_ms)
                 float y3 = s->units[i].y + dy_done;
                 /* DOS chooses vertical acceleration before moving (0x3122a),
                  * then samples the ground at the endpoint for landing (0x3171c). */
-                if (msim_dos_int && ac->unit_class == 1)
+                if (dos_mech)
                     combat_jets_from_ground(&s->units[i], m->jet, dt, &s->rng, previous_ground);
                 else combat_jets(&s->units[i], m->jet, dt, &s->rng);
                 if (imp3 && land3)   /* a harmless impact (a ground-like face, the feet in the window) lands it: 0x10019c4e sets

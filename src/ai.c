@@ -480,6 +480,12 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int (*s
     if (m->forced_man == -1 && v->pilot_level < 4) m->forced_man = 4;
 }
 
+void ai_set_fire_delay(ai_mind *m, int dos, int32_t now_tick, unsigned delay)
+{
+    if (dos) m->dos_fire_at = now_tick + (int32_t)delay;
+    else m->next_fire = (float)delay;
+}
+
 void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
 {
     int s, i, k, fired = 0;
@@ -514,7 +520,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                     if (from == AI_TARGET && m->state == AI_GODIRECT) m->target = m->to_navref ? 0 : m->target;
                     if (m->state == AI_TARGET) {   /* entry 0x10013790 case 2: next fire decision rand(10) x 22 ticks on; leaving
                                                     * patrol (7) with no nav assigned, a 30 m nav point here (0x1001cab0) */
-                        m->next_fire = (float)ai_target_entry_ticks(ai_dos_int, ai_rand(m, 10));
+                        ai_set_fire_delay(m, ai_dos_int, v->now_tick, ai_target_entry_ticks(ai_dos_int, ai_rand(m, 10)));
                         if (from == AI_PATROL && v->unit_led && !m->nav_ok) { m->nav_ok = 1; m->nav_x = v->self_x; m->nav_z = v->self_z; }
                     }
                 }
@@ -527,7 +533,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
     if (m->state != AI_ATTACK && m->man >= 0) { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
     if (m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
-    m->next_fire -= ticks;
+    if (!ai_dos_int) m->next_fire -= ticks;
     if (fired) return;   /* inputs hold (0x10011c50: the state's movement runs only when no rule fired) */
 
     /* movement per state (engine 0x100130f0) */
@@ -592,9 +598,9 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
              * fires only with the LAGGED twist within 10 deg of the bearing, r == 0, a target other than the player
              * passing rand(3) == 0 too. (+0x158 = max(GPS skill, 1) + 1, 0x10012000.) No range test here: 0x100232b0
              * (combat_ai_fire) checks each weapon's window. */
-            if (m->next_fire <= 0) {
+            if (ai_dos_int ? v->now_tick >= m->dos_fire_at : m->next_fire <= 0) {
                 unsigned r = ai_rand(m, (unsigned)(v->skill > 0 ? v->skill : 1) + 1u);
-                m->next_fire = (float)(r * 22u);
+                ai_set_fire_delay(m, ai_dos_int, v->now_tick, r * 22u);
                 /* DOS direct aim (0x39b0f–0x39b39) requires both errors
                  * inside ten degrees before the non-player target roll. */
                 if (fabsf(aim - m->twist) < 10.0f &&

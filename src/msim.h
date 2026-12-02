@@ -516,6 +516,8 @@ int  msim_aim_target(const msim *s, float aim_yaw, float cone, float *distance);
 /* 1: the DOS edition's integer throttle servo (MW2.EXE 0x49b80: truncating, stalls 5 / 1024 of full short at 30 fps) and
  * servo taus 36 / 91; 0: the 3Dfx DLL's floats (36.2 / 90.5). The front end sets it by edition */
 extern int msim_dos_int;
+/* DOS 0x30cf6 and 0x30d01 step the torso and pitch in 16.16 degrees. */
+float msim_dos_aim_servo(float value, float demand, int ticks, int time_constant);
 void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float rev, float top, int drive, int slow, float ticks);
 /* a mech's full-throttle speed c[0x22] / 64 (cm/s) on a planet of gravity_g, in DOS MW2.EXE's integer steps */
 float msim_top_speed(int walk_mp, float gravity_g);

@@ -1,5 +1,14 @@
 # Mercenaries development history
 
+## v1.2.43 — DOS aim timing and terrain lighting — 2026-12-02
+
+- DOS player and AI torso and pitch servos use the previous frame's demand and fixed-point timing. All 17 sampled
+  frames match DOSBox. AI fire decisions use absolute game ticks.
+- Corrected DOS cockpit height rounding, near-plane clipping, and textured spans. Exact pixel agreement in LUT1's
+  diagnostic capture rose from 93.63% to 98.76%.
+- Restored DOS's solid-color fill for very dark terrain. Mean RGB error in the sampled BET3 horizon strip dropped
+  from 18.22 to 6.22. Differences remain along the strip's edges and in MED1's draw order.
+
 ## v1.2.42 — DOS AI aiming and firing — 2026-12-01
 
 - DOS mech AI uses the mission's heat limit for weapon selection. Direct aim measures elevation from the mech's

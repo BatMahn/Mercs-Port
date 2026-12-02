@@ -148,7 +148,8 @@ static void run_fixture(prj_archive *archive, const mercs_ai_transport_fixture *
     mind->tgt = target;
     mind->man = mind->prev_man = 0;
     mind->forced_man = -1;
-    mind->man_limit = mind->next_fire = 1000000;
+    mind->man_limit = 1000000;
+    ai_set_fire_delay(mind, msim_dos_int, 0, 1000000);
     mind->rng = f->seed;
 
     observed_sim = sim; observed_actor = selected;
@@ -227,14 +228,59 @@ static void original_gra1_travel(void)
     puts("PASS: six original DOS GRA1 movement segments");
 }
 
+static void original_gra1_aim_servos(void)
+{
+    /* Consecutive GRA1 Crab frames after startup on OmarDell, from the
+     * DOS controller at 0x30cf6 and 0x30d06. Pitch in DOS is down-positive. */
+    static const struct { int ticks, twist, pitch; } frames[] = {
+        {13, 703459, 69333}, {12, 1275361, 110222}, {13, 1826713, 139752},
+        {13, 2312307, 158619}, {12, 2707088, 169746}, {14, 3116960, 178400}
+    };
+    float twist = 0.0f, pitch = 0.0f;
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
+        twist = msim_dos_aim_servo(twist, 90.0f, frames[i].ticks, 109);
+        pitch = msim_dos_aim_servo(pitch, -192000 / 65536.0f, frames[i].ticks, 36);
+        assert(lrintf(twist * 65536.0f) == frames[i].twist);
+        assert(lrintf(-pitch * 65536.0f) == frames[i].pitch);
+    }
+    puts("PASS: six original DOS GRA1 torso and pitch servo frames");
+}
+
+static void original_player_aim_servos(void)
+{
+    /* DOS GRA1 player holds Period and keypad 8, then releases them.
+     * Both axes keep moving after release with the last demands. */
+    static const struct { int ticks, yaw_in, pitch_in, yaw, pitch; } frames[] = {
+        {13, 30240, 40320, 10920, 14560},
+        {14, 88560, 118080, 41113, 54817},
+        {13, 177120, 236160, 90226, 120301},
+        {14, 293760, 391680, 169378, 225837},
+        {13, 440640, 587520, 267333, 356444},
+        {14, 615600, 820800, 402770, 537026},
+        {15, 820800, 1094400, 576949, 769265},
+        {15, 1058400, 1411200, 777553, 1036737},
+        {15, 1328400, 1771200, 1007072, 1342763},
+        {16, 1328400, 1771200, 1149884, 1533179},
+        {16, 1328400, 1771200, 1229224, 1638966},
+    };
+    float yaw = 0.0f, pitch = 0.0f;
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
+        yaw = msim_dos_aim_servo(yaw, frames[i].yaw_in / 65536.0f, frames[i].ticks, 36);
+        pitch = msim_dos_aim_servo(pitch, -frames[i].pitch_in / 65536.0f, frames[i].ticks, 36);
+        assert(lrintf(yaw * 65536.0f) == frames[i].yaw);
+        assert(lrintf(-pitch * 65536.0f) == frames[i].pitch);
+    }
+    puts("PASS: eleven original DOS player torso and pitch servo frames");
+}
+
 static void gra1_fire_profile(prj_archive *archive)
 {
-    const int old_dos = msim_dos_int;
+    const int old_dos = msim_dos_int, old_ai_dos = ai_dos_int;
     for (int dos = 0; dos <= 1; dos++) {
         world_actor *actors = NULL;
         int count, crab = -1;
         msim *sim = calloc(1, sizeof *sim);
-        msim_dos_int = dos;
+        msim_dos_int = ai_dos_int = dos;
         assert(sim && world3d_actors(archive, "GRA1SCN1", &actors, &count) == 0);
         for (int i = 0; i < count; i++) if (!strcmp(actors[i].skel, "CRAB")) crab = i;
         assert(crab >= 0 && actors[crab].ai_gps6 == 0);
@@ -246,6 +292,7 @@ static void gra1_fire_profile(prj_archive *archive)
             sim->player[2] = -50000;
             sim->player_unit.y = 513 - sim->player_centre_h;
             sim->units[crab].y = 5102 - sim->centre_h[crab];
+            sim->online_at[crab] = 66;
             observed_sim = sim;
             observed_actor = crab;
             step_calls = 0;
@@ -253,13 +300,23 @@ static void gra1_fire_profile(prj_archive *archive)
             observed_sim = NULL;
             assert(step_calls == 1 && delivered.has_enemy && delivered.enemy_is_player);
             assert(fabsf(delivered.enemy_elev - (-267418 / 65536.0f)) < 0.0001f);
+            ai_mind *mind = &sim->minds[crab];
+            assert(mind->twist == 0.0f && mind->pitch == 0.0f);
+            assert(mind->twist_demand == 0.0f && mind->pitch_demand == 0.0f);
+            msim_step(sim, 33);
+            assert(mind->twist == 0.0f && mind->pitch == 0.0f);
+            assert(mind->twist_demand > 90.0f);
+            msim_step(sim, 33);
+            assert(mind->twist > 0.0f && mind->twist < 90.0f);
+            assert(actors[crab].mech.twist == mind->twist);
         }
         msim_free(sim);
         free(sim);
         world3d_free_actors(actors, count);
     }
     msim_dos_int = old_dos;
-    puts("PASS: GRA1's authored Crab receives the DOS heat cutoff and firing elevation");
+    ai_dos_int = old_ai_dos;
+    puts("PASS: GRA1 Crab uses DOS heat, firing elevation and startup aim order");
 }
 
 static void replay_tra1_instructor(prj_archive *archive)
@@ -393,6 +450,8 @@ int main(int argc, char **argv)
     dp_clear_roots(); dp_add_root(argv[2]);
     original_tra1_leg_turn();
     original_gra1_travel();
+    original_gra1_aim_servos();
+    original_player_aim_servos();
     gra1_fire_profile(archive);
     for (i = 0; i < sizeof mercs_ai_transport_fixtures / sizeof mercs_ai_transport_fixtures[0]; i++)
         run_fixture(archive, &mercs_ai_transport_fixtures[i]);

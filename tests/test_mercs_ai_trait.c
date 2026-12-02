@@ -78,7 +78,6 @@ static void check_target_entry_timer(void)
 {
     ai_library lib = {0};
     ai_program *program = &lib.progs[AIP_DEFLT];
-    const ai_view view = {.has_enemy = 1};
     const int old_dos = ai_dos_int;
     program->state_count = 2;
     program->states[0] = AI_IDLE;
@@ -87,14 +86,32 @@ static void check_target_entry_timer(void)
     program->rules[0] = (ai_rule){.cond = 7, .next_state = AI_TARGET};
     for (int dos = 0; dos <= 1; dos++) {
         ai_mind m;
+        ai_view view = {.has_enemy = 1, .enemy_is_player = 1, .now_tick = 1500};
+        const float dt = 0.125f;
         ai_init(&m, -1);
         m.rng = 1;   /* first rand(10) = 8 */
         ai_post(&m, 7);
         ai_dos_int = dos;
-        ai_step(&lib, &m, &view, 0.0f);
-        if (m.state != AI_TARGET || m.next_fire != (dos ? 144 : 176)) {
-            fprintf(stderr, "Target entry, DOS %d: state %d, delay %.0f\n", dos, m.state, (double)m.next_fire);
+        ai_step(&lib, &m, &view, dt);
+        if (m.state != AI_TARGET || (dos ? m.dos_fire_at != 1644 : m.next_fire != 176.0f - dt * 182.0f)) {
+            fprintf(stderr, "Target entry, DOS %d: state %d, deadline %d, countdown %.2f\n",
+                    dos, m.state, m.dos_fire_at, (double)m.next_fire);
             failures++;
+        }
+        if (dos) {
+            unsigned rng = m.rng;
+            view.now_tick = 1643;
+            ai_step(&lib, &m, &view, dt);
+            if (m.rng != rng || m.wants_fire) {
+                fputs("DOS target fire decision ran before its deadline\n", stderr);
+                failures++;
+            }
+            view.now_tick = 1644;
+            ai_step(&lib, &m, &view, 0.006f);
+            if (m.rng == rng || m.dos_fire_at < view.now_tick) {
+                fputs("DOS target fire decision did not run on its deadline\n", stderr);
+                failures++;
+            }
         }
     }
     ai_dos_int = old_dos;

@@ -3680,13 +3680,15 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     char name[16];
     int k, c, pal_id = -1, luma_id = 2;
     static uint8_t luma[4096];
-    int have_luma = 0;
+    int have_luma = 0, dark_textures_flat = 0;
     if (g_view) {
         char sky_path[PORTCFG_PATH];
         skygnd_dos sg;
         const char *path = getenv("MERCS_SKYGND");
         if ((!path || !path[0]) && dp_resolve("SKYGND.PAR", sky_path, sizeof sky_path) == 0) path = sky_path;
         skygnd_dos_lookup(path,mission,&sg);
+        /* MW2.EXE 0x49de8 copies gclip[2] into the flat-fill switch on a matched SKYGND row. */
+        dark_textures_flat = sg.found && sg.gclip[2] != 0;
         g_dos_shadow_row = sg.found ? sg.shadowtable : 0;
         g_view->dos_intensity = sg.intensity;
         if (g_scene.slot[0x4a] && sg.tile_ground > 0) {
@@ -3798,6 +3800,7 @@ static void dos_scene(glr *r, prj_archive *ma, const char *mission)
     if (getenv("MERCS_DEBUG_DOS")) fprintf(stderr, "dos: %d textures\n", g_scene.textures_loaded);
     if (getenv("MERCS_DEBUG_DOS")) { int s2, q; for (s2 = 0; s2 < 20; s2++) if (g_dos_slot_ok[s2]) { fprintf(stderr, "slot %d:", s2); for (q = 0; q < 256; q++) if (s2 != 17 || g_dos_slotpal[s2][q * 3] != 63 || g_dos_slotpal[s2][q * 3 + 1]) fprintf(stderr, " %02x=%d,%d,%d", q, g_dos_slotpal[s2][q * 3], g_dos_slotpal[s2][q * 3 + 1], g_dos_slotpal[s2][q * 3 + 2]); fprintf(stderr, "\n"); } }
     glr_set_dos(r, (const uint8_t (*)[3])g_scene.palette, have_luma ? luma : NULL);
+    glr_set_dos_dark_textures_flat(r, dark_textures_flat);
     {   /* the units' shadows (0x507b4): the pixels under one go through LUMA row `shadowtable` (SKYGND.PAR) - drawn as a
          * multiply by that row's mean darkening of the ground's (slot 0x4a) texels, per channel (the row's shades are not
          * all greys: on BET1 it leans green) */
@@ -6889,6 +6892,7 @@ int main(int argc, char **argv)
                      * of the mission; tests): the demand goes with it */
                     if (fabsf(g_pl.twist - g_twist_srv) > 1e-4f) g_twist_dem = g_pl.twist;
                     if (fabsf(g_pitch - g_pitch_srv) > 1e-4f) g_pitch_dem = g_pitch;
+                    const float previous_twist = g_twist_dem, previous_pitch = g_pitch_dem;
                     if (fabsf(g_twist_dem - pan_out) > 1e-4f) sp.val = g_twist_dem / 90.0f;   /* moved by something else */
                     if (fabsf(g_pitch_dem - tilt_out) > 1e-4f) st.val = -g_pitch_dem / 60.0f;
                     if (fabsf(fabsf(g_throttle) - thr_out) > 1e-6f) sth.val = 2.0f * fabsf(g_throttle) - 1.0f;
@@ -6950,20 +6954,21 @@ int main(int argc, char **argv)
                     /* not up: the demands c[2] / c[6] cleared every tick (0x1001a180 LAB_1001aae9) - the torso swings back */
                     if (offline) g_twist_dem = g_pitch_dem = 0;
                     pan_out = g_twist_dem; tilt_out = g_pitch_dem; thr_out = fabsf(g_throttle);
-                    /* the torso servos (0x100190d0: controller +4 twist, +0x14 pitch, T = 0.2 s x 181 for the player (0.6 s
-                     * for the AI's twist); stepped every frame in 0x10019310 by 0x1003b7e0: value += frame ticks x (demand -
-                     * value) / T, never past it - a frame of T ticks or more lands on the demand). The view, the aim, the
-                     * compass band and the radar cone follow the value c[3] / c[7]. DOS (0x266e0 / 0x49b80): the same servo in
-                     * 16.16 degrees, T = 36 ticks, truncated (a negligible 1/65536 degree). DOSBox YELLSCN1 (ZMBV, ~17 fps):
-                     * the compass band goes on easing 12.8 -> 15.6 degrees for ~0.4 s after Period is released, and a held
-                     * Keypad 5 eases it 13.8 -> 0 in ~0.7 s at 0.71 of the gap a 10.4-tick frame (1 - 10.4 / 36.2) */
-                    {
-                        float k = dt * 182.0f / (msim_dos_int ? 36.0f : 36.2f);
+                    if (msim_dos_int) {
+                        /* DOS applies the previous input pass's demand with
+                         * a 36-tick fixed-point servo on each player axis. */
+                        int ticks = g_sim.fx_delta_ticks;
+                        g_pl.twist = msim_dos_aim_servo(g_pl.twist, offline ? 0.0f : previous_twist, ticks, 36);
+                        g_pitch = msim_dos_aim_servo(g_pitch, offline ? 0.0f : previous_pitch, ticks, 36);
+                    } else {
+                        /* 0x10019310 advances the Windows controller's
+                         * torso and pitch servos toward this pass's input. */
+                        float k = dt * 182.0f / 36.2f;
                         if (k > 1.0f) k = 1.0f;
                         g_pl.twist += (g_twist_dem - g_pl.twist) * k;
                         g_pitch += (g_pitch_dem - g_pitch) * k;
-                        g_twist_srv = g_pl.twist; g_pitch_srv = g_pitch;
                     }
+                    g_twist_srv = g_pl.twist; g_pitch_srv = g_pitch;
                     if (getenv("MERCS_SINK_TRACE")) printf("SINK t=%.3f pan=%.4f tilt=%.4f thr=%.4f twist=%.2f pitch=%.2f dtw=%.2f dpi=%.2f top_kmh=%.3f mouse=%d,%d\n", g_sim.now / 1000.0, (double)sp.val, (double)st.val, (double)sth.val,
                                                          (double)g_pl.twist, (double)g_pitch, (double)g_twist_dem, (double)g_pitch_dem, (double)(top*0.036f), (int)g_im_dev.mouse_x, (int)g_im_dev.mouse_y);   /* tests */
                 }
@@ -7464,7 +7469,10 @@ int main(int argc, char **argv)
                     }
                     msim_jet_audio(&g_sim, &g_pl, &g_sim.player_unit, dt * COMBAT_TICKS_PER_S);
                 }
-                g_pl.origin[1] = (int32_t)g_sim.player_unit.y;
+                /* The DOS camera is attached to a whole-centimeter pose.
+                 * Keep its rounding consistent with the world camera. */
+                float player_y = g_sim.player_unit.y;
+                g_pl.origin[1] = (int32_t)(msim_dos_int ? floorf(player_y + 0.5f) : player_y);
                 if (!g_mm_depth && !g_paused && g_sim.player_unit.fall_active) {
                     msim_fall_step(&g_sim, -1, &g_pl, g_sim.fx_delta_ticks);
                     if (g_plpit_ok) {

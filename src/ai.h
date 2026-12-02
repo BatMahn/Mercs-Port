@@ -110,6 +110,7 @@ typedef struct {
     float leader_dist;
     float enemy_elev;        /* elevation from my origin to the target's origin, degrees (up +) */
     int   dos_standard_fire; /* use the DOS direct-aim pitch gate */
+    int32_t now_tick;        /* mission clock for the DOS fire deadline */
     int   contact;           /* touching another mech (controller +0xa4, 0x10020e00) */
     int   out_of_weapons;    /* 0x10020880: no weapon with ammunition / working */
     int   moving;            /* controller +0x88 != 0 (0x1001ea40's out-of-weapons test) */
@@ -129,7 +130,8 @@ typedef struct {
     int   wants_fire;
     int   event_cond;        /* posted event (engine +0x144), 0 = none */
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */
-    float next_fire;         /* ticks until the next fire decision (engine +0x15a) */
+    float next_fire;         /* Windows fire-decision countdown in the native simulation */
+    int32_t dos_fire_at;     /* DOS absolute deadline (unit +0x18c) */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
     float man_ticks, man_limit;
@@ -189,6 +191,7 @@ typedef struct {
 } ai_mind;
 
 void ai_init(ai_mind *m, int order_prog);
+void ai_set_fire_delay(ai_mind *m, int dos, int32_t now_tick, unsigned delay);
 /* Mercs DOS 0x2ae54 / Windows 0x10026c76: low byte 0/1 -> 33,
  * 2 -> 100; other values leave the prior field unchanged. Fresh actors start
  * at zero. This names a verified consumer, not an inferred personality trait. */

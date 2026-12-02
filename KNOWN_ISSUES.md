@@ -5,21 +5,21 @@ What is still open in the Mercenaries port, in plain language.
 - **Side-by-side comparison with the original.** Every fixed mission's opening has been compared with the DOS game in
   DOSBox (docs/DOSBOX_COMPARISON.md). Differences found and not yet fixed:
   - **Light levels** follow DOS's span walk, cosine, near plane and 2D screen clip (v1.0.1, v1.0.2, v1.2.0), and a
-    textured polygon now covers the pixels DOS's walk covers. Still off, in DOSBox level maps: on LUT1 8 % of
-    pixels sit one level off, nearly all in the two large foreground polygons on the right, where the dither's phase
-    flips one row before DOS's, i.e. the walked left edge steps a row early. Those polygons are clipped at the bottom of
-    the screen, not the top; MW2.EXE's integer camera transform, its near-plane corner (0x4cd65) and a bottom bound of
-    478 or 480 were tried and do not explain it (not found). On the fog-table mission MED1 8 % of pixels are two or
-    more levels off, nearly all on the near building at the left: DOS shows a flat grey face and two pillars over parts
-    of the banded wall, where the port shows the banded wall throughout. The port has nothing behind that wall there
-    (only the pillars' back faces at its edge); its LOD, near plane and backface test (0x4d3c9, now per polygon as DOS)
-    were ruled out, which leaves DOS's drawing order inside the object (painter's, no depth buffer) - not traced. On
-    BET3 the far terrain strip at the horizon is one flat level (6) in DOS over nine rows, where the port's walk gives
-    levels 0 to 2, and DOS still draws one row more at its bottom (not found).
-  - **Camo stripe edges** in external views still differ from DOSBox by about a pixel: the texels now come from DOS's
-    own span walk, but the whole external view sits about one pixel lower in the port than in DOSBox (BET1, IVA1,
-    MED1, OUT1, REV1: mechs and the buildings behind alike; the cockpit views line up, so the external camera's
-    integers likely differ - not traced). **Shadow interiors** are a multiply by the shadow row's mean darkening, where
+    textured polygon now covers the pixels DOS's walk covers. LUT1's foreground dither improved after rounding
+    the DOS cockpit's height and using the game-space normal when choosing the base vertex of a near-plane edge.
+    With a diagnostic palette that shows each light level, rows 64–439 now match DOSBox at 98.76 % of pixels,
+    up from 93.63 % for the same capture. On the fog-table mission MED1 8 % of pixels are two or
+    more levels off, nearly all on the near building at the left. A DOSBox trace of actual pixel writes shows the far
+    floor slab overwriting the nearer wall at (55, 58), (80, 62) and (82, 82). Both faces have the same farthest-corner
+    depth key of 52560 quarter-centimeters. The pillars also overwrite the wall where their smaller keys sort later.
+    DOS sorts the draw queue at 0x4b9b4. The partition can exchange entries that share a key.
+    The native depth buffer selects the face nearest each pixel.
+    Matching the original visibility remains open. On BET3, DOS replaces the texture of very dark faces with the
+    first texel's palette ramp (0x4edf0). Applying the same rule reduces the mean RGB error across rows 240–250 from
+    18.22 to 6.22 in the diagnostic capture. DOS still draws an extra bottom row in parts of the horizon strip.
+  - **Camo stripe edges** in external views still differ in places. New settled BET1 and MED1 captures match DOSBox
+    best without shifting the image, even though BET1's camera is one centimeter higher and one centimeter farther
+    back in the port. **Shadow interiors** are a multiply by the shadow row's mean darkening, where
     DOS remaps each pixel through the row. Remapping texel by texel was tried;
     with the port's overlapping shadow polygons it came out no closer to DOSBox, so it was left out.
 
@@ -89,9 +89,12 @@ What is still open in the Mercenaries port, in plain language.
     after stepping onto lower terrain. Endpoint rounding still follows the native collision path. A later GRA1 trace
     also verified the Crab's heat cutoff of 48 and the direct-aim pitch gate. DOS mech AI now uses the authored heat
     cutoff and checks pitch before selecting a weapon on the direct-aim path. Direct aim uses the body's center and
-    the original discrete torso and pitch inputs. Target-state entry now uses DOS's
-    18-tick multiplier. In the OmarDell DOSBox capture, the Crab enters large-laser range at 23.9 s and fires at
-    28.8 s after the first sampled frame. Two earlier in-range decisions reach weapon selection without reaching
+    the original discrete torso and pitch inputs. DOS aim servos now use the previous frame's demand and integer
+    updates. The Crab stays centered during startup. The first six Crab frames and eleven player frames, including
+    release of the torso keys, match the values captured in DOSBox. Target entry and subsequent fire decisions use
+    absolute DOS deadlines, with 18 ticks per entry roll and 22 ticks per repeat roll. In an OmarDell DOSBox capture,
+    the Crab enters large-laser range at 23.9 s and fires at 28.8 s after the first sampled frame. Two earlier
+    in-range decisions reach weapon selection without reaching
     the line-of-sight check. A second OmarDell trace captures the two ready large lasers in slot order. A roll of 1
     skips the first slot and 0 selects the next, which the native selector reproduces. DOS draws from a shared
     127-entry random table. The port's random streams and the live first-shot timing still differ.

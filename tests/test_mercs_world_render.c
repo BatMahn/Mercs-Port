@@ -372,6 +372,7 @@ static void dos_texture_across_eye(glr *renderer, int *passed, int *failed)
     glr_view view;
 
     for (int i = 0; i < 16 * 16; i++) pixels[i] = 0xff000000u | (unsigned)(i % 16) * 16u;
+    pixels[0] = 0xff0000a7u;
     for (int i = 0; i < 16 * 256; i++) luma[i] = (uint8_t)i;
     glr_set_dos(renderer, palette, luma);
     glr_default_view(&view);
@@ -409,6 +410,94 @@ static void dos_texture_across_eye(glr *renderer, int *passed, int *failed)
         unsigned int centre = actual[(64 * WIDTH + 64) * 4];
         if (!gpu_test_ok() || centre != 193) {
             fprintf(stderr, "DOS LUMA row 15, linear=%d: centre index %u, expected 193\n", linear, centre);
+            (*failed)++;
+        } else (*passed)++;
+    }
+    memset(luma, 193, sizeof luma);
+    view.dos_texture_linear = 0;
+    view.dos_amb = 16;
+    for (int fog = 0; fog <= 1; fog++) {
+        luma[0] = (uint8_t)fog;
+        glr_set_dos(renderer, palette, luma);
+        glr_set_dos_dark_textures_flat(renderer, 1);
+        if (glr_set_mech(renderer, &model, palette, tex_slots, 0, 0) < 0) {
+            (*failed)++;
+            return;
+        }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        unsigned int centre = actual[(64 * WIDTH + 64) * 4];
+        unsigned int expected = fog ? 0xaf : 0xa0;
+        if (!gpu_test_ok() || centre != expected) {
+            fprintf(stderr, "DOS dark texture, fog=%d: centre index %u, expected %u\n", fog, centre, expected);
+            (*failed)++;
+        } else (*passed)++;
+    }
+}
+
+static void dos_texture_span_edges(glr *renderer, int *passed, int *failed)
+{
+    enum { WIDTH = 128 };
+    static const wtb_vertex slope[] = {
+        {.x = -704, .y = 704, .z = 1024},
+        {.x = 0, .y = 0, .z = 1024},
+        {.x = 704, .y = -704, .z = 1024},
+        {.x = 944, .y = -704, .z = 1024},
+        {.x = -464, .y = 704, .z = 1024},
+    };
+    wtb_vertex vertices[5];
+    wtb_poly polygon = {.color = 0x5001};
+    wtb_object object = {.verts = vertices, .vert_count = 5, .polys = &polygon, .poly_count = 1};
+    mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
+    mech3d model = {.parts = &part, .part_count = 1};
+    texture *textures[GLR_SLOTS] = {[1] = &white_texture};
+    uint8_t luma[16 * 256];
+    glr_view view;
+
+    memset(luma, 193, sizeof luma);
+    luma[0] = 0;
+    glr_set_dos(renderer, palette, luma);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.dos_amb = 128;
+    view.dos_ground_index = view.dos_sky_index = 0;
+    memcpy(vertices, slope, sizeof vertices);
+    polygon.n = 5;
+    for (int i = 0; i < 5; i++) polygon.idx[i] = (uint16_t)i;
+    if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) { (*failed)++; return; }
+    gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+    gpu_test_read_rgba(0, 0, WIDTH, WIDTH, expected);
+
+    /* DOS skips a zero-row edge when changing segments at 0x7c1c0. */
+    polygon.n = 6;
+    polygon.idx[5] = 4;
+    polygon.idx[4] = 3;
+    polygon.idx[3] = 2;
+    polygon.idx[2] = 1;
+    if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) { (*failed)++; return; }
+    gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+    gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+    if (!gpu_test_ok() || memcmp(actual, expected, WIDTH * WIDTH * 4)) {
+        fputs("DOS textured span shifts after a repeated middle corner\n", stderr);
+        (*failed)++;
+    } else (*passed)++;
+
+    /* DOS 0x7b510 and 0x7d8c2 return before filling a zero-height polygon. */
+    polygon.n = 4;
+    object.vert_count = 4;
+    for (int i = 0; i < 4; i++) polygon.idx[i] = (uint16_t)i;
+    for (int height = 2; height <= 16; height *= 8) {
+        vertices[0] = (wtb_vertex){.x = -704, .y = height, .z = 1024};
+        vertices[1] = (wtb_vertex){.x = -704, .y = -height, .z = 1024};
+        vertices[2] = (wtb_vertex){.x = 704, .y = -height, .z = 1024};
+        vertices[3] = (wtb_vertex){.x = 704, .y = height, .z = 1024};
+        if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) { (*failed)++; return; }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        int center = actual[((WIDTH - 1 - WIDTH / 2) * WIDTH + WIDTH / 2) * 4];
+        if (!gpu_test_ok() || center != (height == 2 ? 0 : 193)) {
+            fprintf(stderr, "DOS textured span height %d: palette %d\n", height, center);
             (*failed)++;
         } else (*passed)++;
     }
@@ -505,6 +594,70 @@ static void dos_rec1_roof(glr *renderer, const char *archive, int *passed, int *
         fprintf(stderr, "DOS REC1 roof: palette 0x%02x, expected 0x48\n", index);
         (*failed)++;
     } else (*passed)++;
+
+done:
+    wtb_free(&part.model);
+    prj_record_free(&record);
+    if (a) prj_close(a);
+}
+
+static void dos_lut1_chasm(glr *renderer, const char *archive, int *passed, int *failed)
+{
+    enum { WIDTH = 640, HEIGHT = 480 };
+    static unsigned char pixels[WIDTH * HEIGHT * 4];
+    uint8_t luma[16 * 256];
+    texture *textures[GLR_SLOTS] = {[0x4a] = &white_texture};
+    mech3d_part part = {.pos = {16397, 563, -27725}, .objtype = 0x800};
+    mech3d model = {.parts = &part, .part_count = 1};
+    prj_record record = {0};
+    prj_archive *a = prj_open(archive, NULL, 0);
+    glr_view camera;
+
+    if (!a || prj_read_named(a, "POLY", "TLALUTCH", &record) != PRJ_OK ||
+        wtb_parse(record.data, record.size, &part.model)) {
+        fprintf(stderr, "Cannot load LUT1 chasm from %s\n", archive);
+        (*failed)++;
+        goto done;
+    }
+    /* In the DOSBox capture each LUMA row maps its pixels to 64 + row. */
+    for (int i = 0; i < 16; i++) memset(luma + 256 * i, 64 + i, 256);
+    luma[0] = 0;
+    glr_set_dos(renderer, palette, luma);
+    glr_default_view(&camera);
+    camera.free_cam = 1;
+    camera.vfov = 73.7398f;
+    camera.eye[0] = 15900;
+    camera.eye[1] = 782;
+    camera.eye[2] = -26350;
+    camera.dos_dir = 1;
+    camera.dos_amb = 60;
+    camera.dos_intensity = 70;
+    camera.dos_lpos[0] = 100000;
+    camera.dos_lpos[1] = 20000;
+    camera.dos_fogdist = 400000;
+    if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) {
+        (*failed)++;
+        goto done;
+    }
+    gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+    gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, pixels);
+    if (!gpu_test_ok()) {
+        (*failed)++;
+        goto done;
+    }
+    static const struct { int x, y, index; } samples[] = {
+        {406, 341, 74},  /* shade 9.5 plus the span's half-level dither */
+        {610, 339, 74}, {610, 341, 73}, {610, 345, 74}, {610, 350, 73},
+        {630, 250, 73}, {632, 258, 74}, {633, 258, 73},
+    };
+    for (size_t i = 0; i < sizeof samples / sizeof samples[0]; i++) {
+        int index = pixels[((HEIGHT - 1 - samples[i].y) * WIDTH + samples[i].x) * 4];
+        if (index != samples[i].index) {
+            fprintf(stderr, "DOS LUT1 chasm pixel (%d, %d): palette %d, expected %d\n",
+                    samples[i].x, samples[i].y, index, samples[i].index);
+            (*failed)++;
+        } else (*passed)++;
+    }
 
 done:
     wtb_free(&part.model);
@@ -705,9 +858,11 @@ int main(int argc, char **argv)
     height_goldens(renderer, &view, &passed, &failed);
     dos_far_polygons(renderer, &passed, &failed);
     dos_texture_across_eye(renderer, &passed, &failed);
+    dos_texture_span_edges(renderer, &passed, &failed);
     dos_flat_point_light(renderer, &passed, &failed);
     if (argc > 1) {
         dos_rec1_roof(renderer, argv[1], &passed, &failed);
+        dos_lut1_chasm(renderer, argv[1], &passed, &failed);
         office_tower_windows(renderer, argv[1], &passed, &failed);
     }
     printf("Mercs world renderer: %d passed, %d failed\n", passed, failed);
