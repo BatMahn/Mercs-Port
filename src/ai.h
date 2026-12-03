@@ -154,6 +154,8 @@ typedef struct {
     float man_ticks, man_limit;
     int32_t dos_man_at, dos_man_aux_at; /* DOS manoeuvre and phase deadlines */
     int   flank_slot;        /* manoeuvre 1: slot taken (-1 none) */
+    int  *flank_owner;       /* reservation counters on the current target */
+    int   incoming_flank_slots[8]; /* attackers occupying this unit's flank slots */
     float flank_x, flank_z, flank_retarget;
     int   flank_face;        /* manoeuvre 1: +0x184 = 1 - at the slot, turning to face the target (0x1001f9d0) */
     int   jet;               /* jet input this tick */
@@ -212,6 +214,7 @@ typedef struct {
 } ai_mind;
 
 void ai_init(ai_mind *m, int order_prog);
+void ai_release_flank(ai_mind *m);
 void ai_set_fire_delay(ai_mind *m, int dos, int32_t now_tick, unsigned delay);
 /* Mercs DOS 0x2ae54 / Windows 0x10026c76: low byte 0/1 -> 33,
  * 2 -> 100; other values leave the prior field unchanged. Fresh actors start

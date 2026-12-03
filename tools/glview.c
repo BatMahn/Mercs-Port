@@ -2093,6 +2093,7 @@ static void player_upkeep(void)
         else if (pu->ejected == 2) hud_message_v("Atmosphere hostile : ejection aborted", 58);
     }
     if (pu->intact_out && !last_out) g_camode = 4;
+    if (pu->destroyed) g_satmap = 0;   /* The ejection and death cameras take over the main view. */
     /* destroyed (state 4, 0x1001a180): the end flag, then 0x1002df20 - with the flag set the camera goes to mode 1, the
      * external orbit (DAT_1024e67c, -1 -> 1), which spins by itself (0x1002dc90); DOSBox: the view leaves the cockpit at
      * once and circles the player's (standing) mech through the explosions; the HUD goes, the message lines stay */
@@ -6579,7 +6580,7 @@ int main(int argc, char **argv)
                     if (g_vision == 1) hud_message_v2("Light amplification engaged.", 72, 75);
                     else if (g_vision == 2) hud_message_v2("Image enhancement engaged.", 71, 75);
                 }
-                else if (g_world && A("RADAR_MAP_TOGGLE")) {
+                else if (g_world && A("RADAR_MAP_TOGGLE") && !g_sim.player_unit.destroyed) {
                     g_satmap = !g_satmap;
                     /* 0x100034ea: on - message 0x12 "Satellite link established" (67); 0x10003597: off - in camera mode 1
                      * (DAT_1024e660, the external view) message 0x11 "External camera engaged" (66) again */
@@ -7264,7 +7265,8 @@ int main(int argc, char **argv)
                      * DOSBox HEIDSCN1 Nova at walk, J held 1 s: the legs held from the first jet frame to touch-down */
                     g_pl_anim_held = g_sim_ok && (g_pl_jet_fire || g_sim.player_unit.y + g_pl_dy_frame - g_sim.player_unit.ground > g_sim.player_centre_h);
                     if (g_pl_anim_held) anim_player_hold(&g_pl_ap);
-                    ev = anim_player_step(&g_pl_anim, &g_pl_ap, seq, gait, r0, dt * 182.0f);
+                    float gait_ticks = g_sim_ok && msim_dos_int ? (float)g_sim.fx_delta_ticks : dt * 182.0f;
+                    ev = anim_player_step(&g_pl_anim, &g_pl_ap, seq, gait, r0, gait_ticks);
                     g_pl_t = g_pl_ap.t;
                     if (seq < 0) seq = 0;
                     if (getenv("MERCS_STEP_TRACE")) { static int lq = -9; if (lq != g_pl_ap.cur) { lq = g_pl_ap.cur; fprintf(stderr, "seq %d key %d\n", g_pl_ap.cur, g_pl_ap.key); } }

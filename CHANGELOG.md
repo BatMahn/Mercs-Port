@@ -1,5 +1,17 @@
 # Mercenaries development history
 
+## v1.2.45 — DOS combat timing and campaign fixes — 2026-12-03
+
+- DOS AI mechs use the previous throttle reading to calculate speed and apply the original integer rules for
+  weaving and breaking off an attack. Flank reservations belong to each target and clear when attackers leave
+  the fight. Player and AI walking animations use the DOS clock for footsteps.
+- The MCC1 campaign test completed the escort and unlocked MCC2. The Commando's first shot matched DOS in one
+  controlled replay. Subsequent firing still varies across captures.
+- Projectile impacts against scenery boxes use DOS fixed-point contact coordinates. All seven BET4 rescue
+  helicopter replays match the original loss tick.
+- The satellite map closes on ejection or destruction so the external camera takes over. Windows builds report
+  the release tag in the executable's version properties.
+
 ## v1.2.44 — DOS combat and rendering parity — 2026-12-02
 
 - The DOS simulation uses the original shared random table for the traced combat events. AI startup, weapon

@@ -55,9 +55,25 @@ all: mercs
 tools: $(BIN)
 
 # Windows: the exe's icon and version information
-build/mercsres.o: packaging/windows/mercsport.rc packaging/windows/mercsport.ico
+ifndef MERCS_VERSION
+MERCS_VERSION := $(shell git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null | sed 's/^v//')
+endif
+
+.PHONY: force-mercs-version
+build/mercsversion.h: export MERCS_VERSION := $(MERCS_VERSION)
+build/mercsversion.h: force-mercs-version
 	@mkdir -p build
-	$(WINDRES) -I packaging/windows $< -O coff -o $@
+	@awk 'BEGIN { \
+	    v = ENVIRON["MERCS_VERSION"]; if (v == "") v = "0.0.0"; \
+	    if (v !~ /^[0-9]+\.[0-9]+\.[0-9]+$$/) exit 1; \
+	    split(v, n, "."); for (i = 1; i <= 3; i++) if (n[i] > 65535) exit 1; \
+	    printf "#define MERCS_VERSION_STRING \"%s\"\n#define MERCS_VERSION_NUMBERS %d,%d,%d,0\n", v, n[1], n[2], n[3]; \
+	}' > $@.tmp || { rm -f $@.tmp; echo 'MERCS_VERSION must be X.Y.Z with components from 0 to 65535' >&2; exit 1; }
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
+build/mercsres.o: packaging/windows/mercsport.rc packaging/windows/mercsport.ico build/mercsversion.h
+	@mkdir -p build
+	$(WINDRES) -I packaging/windows -I build $< -O coff -o $@
 
 build/miniaudio.o: third_party/miniaudio.c third_party/miniaudio.h
 	@mkdir -p build

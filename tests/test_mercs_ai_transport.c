@@ -211,6 +211,56 @@ static void original_tra1_leg_turn(void)
     puts("PASS: six consecutive DOS TRA1 Catapult turn rates and headings");
 }
 
+static void original_mcc1_drive(void)
+{
+    /* OmarDell capture of the Commando at DOS 0x30d27, starting at
+     * tick 1778. Throttle is relative to its 1024 idle value. */
+    static const struct { int ticks, slow, throttle, speed; } frames[] = {
+        {23, 0, 304,      0}, {22, 0, 409, 146950}, {23, 0, 452, 259757},
+        {22, 1, 467, 283394}, {23, 1, 473, 305131}, {23, 1, 475, 322573},
+        {23, 1, 476, 336007}, {23, 1, 476, 346245}
+    };
+    const float scale = 65536.0f / 182.0f;
+    const float top = 791.0f * 1024.0f / scale;
+    ai_mind m = {.throttle = 477.0f / 1024.0f};
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; ++i) {
+        m.drive_slow = frames[i].slow;
+        dos_ai_mech_drive(&m, top, 0, 1, frames[i].ticks);
+        assert(lrintf(m.thr_servo * 1024.0f) == frames[i].throttle);
+        assert(lrintf(m.spd_servo * scale) == frames[i].speed);
+    }
+    puts("PASS: eight original MCC1 Commando throttle and speed servo updates");
+}
+
+static void dos_gait_clock(void)
+{
+    msim *sim = calloc(1, sizeof *sim);
+    world_actor actor = {.have_anim = 1};
+    combat_unit unit = {0};
+    ai_mind mind = {.dos_gait_throttle = 0.5f};
+    anim_player player = {.on = 1, .cur = 0, .key = 0, .dur = 55, .left = 6, .len = 55};
+    int armed = 0;
+    const int old_dos = msim_dos_int;
+    msim_dos_int = 1;
+    assert(sim);
+    actor.anim.key_count = 2;
+    actor.anim.key_flags[1] = 0x800;
+    sim->actor_count = 1;
+    sim->actors = &actor;
+    sim->units = &unit;
+    sim->armed = &armed;
+    sim->minds = &mind;
+    sim->anim_pl = &player;
+    /* 5 -> 37 ms crosses six ticks. Using 32 ms x 182 drops the step. */
+    sim->now = 5;
+    sim->fx_delta_ticks = msim_fx_ticks_for_step(sim, 32);
+    pose_actors(sim, 0.032f);
+    assert(player.key == 1 && unit.footstep_sound == MERCS_SOUND_FOOTSTEP_OTHER);
+    free(sim);
+    msim_dos_int = old_dos;
+    puts("PASS: DOS gait publishes the footstep on the whole-tick boundary");
+}
+
 static void original_gra1_travel(void)
 {
     /* GRA1 Crab frames at DOS 0x312a1. The velocities are 16.16
@@ -909,6 +959,19 @@ static void dos_resting_unit_targeted(prj_archive *archive)
     assert(sim->ai_who[opponent] == atlas);
     assert(sim->powered_down[atlas] && sim->minds[atlas].state == AI_REST && sim->ai_focus[atlas] == -2);
 
+    sim->powered_down[opponent] = 0;
+    sim->online_at[opponent] = 0;
+    actors[opponent].mech.origin[0] = actors[atlas].mech.origin[0] + 20000;
+    actors[opponent].mech.origin[2] = actors[atlas].mech.origin[2];
+    attacker->man = 1;
+    attacker->forced_man = -1;
+    msim_step(sim, 33);
+    assert(attacker->flank_slot >= 0 && attacker->flank_owner == sim->minds[atlas].incoming_flank_slots);
+    assert(sim->minds[atlas].incoming_flank_slots[attacker->flank_slot] == 1);
+    sim->units[opponent].destroyed = 1;
+    msim_step(sim, 33);
+    assert(attacker->flank_slot == -1 && !attacker->flank_owner);
+
     msim_free(sim);
     free(sim);
     world3d_free_actors(actors, count);
@@ -930,6 +993,8 @@ int main(int argc, char **argv)
     if (!archive) { fprintf(stderr, "%s\n", error); return 1; }
     dp_clear_roots(); dp_add_root(argv[2]);
     original_tra1_leg_turn();
+    original_mcc1_drive();
+    dos_gait_clock();
     original_gra1_travel();
     original_gra1_aim_servos();
     original_player_aim_servos();

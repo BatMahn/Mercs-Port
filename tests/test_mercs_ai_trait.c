@@ -239,6 +239,115 @@ static void check_dos_manoeuvre_deadlines(void)
     ai_dos_int = old_dos;
 }
 
+static void check_dos_approach_radius(void)
+{
+    /* These MCC1 Commando frames straddle the original break-off distance. */
+    const int old_dos = ai_dos_int;
+    ai_dos_int = 1;
+    ai_mind m;
+    ai_init(&m, -1);
+    m.state = AI_ATTACK;
+    m.man = 2;
+    m.last_dist = 8373;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 8152, .now_tick = 2258, .delta_ticks = 28};
+    float radius = 0, distance = 0;
+    attack_manoeuvre(&m, &v, 28, &radius, &distance);
+    if (m.man != 2 || m.last_dist != 8152) failures++;
+    v.delta_ticks = 0;
+    v.enemy_dist = 8140;
+    attack_manoeuvre(&m, &v, 0, &radius, &distance);
+    if (m.man != 2 || m.last_dist != 8152) failures++;
+    v.now_tick = 2281;
+    v.delta_ticks = 23;
+    v.enemy_dist = 7970;
+    attack_manoeuvre(&m, &v, 23, &radius, &distance);
+    if (m.man != -1 || m.prev_man != 2) failures++;
+
+    m.man = 3;
+    m.last_dist = 8544;
+    v.enemy_dist = 8360;
+    attack_manoeuvre(&m, &v, 23, &radius, &distance);
+    if (m.man != -1 || m.prev_man != 3) failures++;
+    ai_dos_int = old_dos;
+}
+
+static void check_dos_weave_throttle(void)
+{
+    ai_library lib = {0};
+    ai_mind m;
+    ai_view v = {.has_enemy = 1, .enemy_dist = 20099, .enemy_bearing = -84.29f,
+        .now_tick = 1492, .delta_ticks = 17};
+    const int old_dos = ai_dos_int;
+    ai_dos_int = 1;
+    ai_init(&m, -1);
+    m.state = AI_ATTACK;
+    m.man = 3;
+    m.weave = 1;
+    m.dos_man_at = 9357;
+    m.dos_man_aux_at = 2000;
+    ai_step(&lib, &m, &v, 17.0f / 182.0f);
+    if (fabsf(m.turn - (-369.2f)) > 0.01f || m.throttle != 477.0f / 1024.0f) {
+        fprintf(stderr, "DOS weaving attack expected turn -369.20 and throttle 477/1024, got %.2f and %.2f/1024\n",
+                m.turn, m.throttle * 1024.0f);
+        failures++;
+    }
+    ai_dos_int = old_dos;
+}
+
+static void check_dos_flank_reservations(void)
+{
+    ai_library lib = {0};
+    ai_mind first, second;
+    int first_target[8] = {0}, second_target[8] = {0};
+    ai_view v = {.has_enemy = 1, .self_x = 20000, .enemy_dist = 20000, .enemy_bearing = -90,
+        .now_tick = 200, .delta_ticks = 6, .flank_slots = first_target};
+    const int old_dos = ai_dos_int;
+    ai_dos_int = 1;
+    ai_init(&first, -1);
+    ai_init(&second, -1);
+    first.state = second.state = AI_ATTACK;
+    first.man = second.man = 1;
+    ai_step(&lib, &first, &v, 6.0f / 182.0f);
+    ai_step(&lib, &second, &v, 6.0f / 182.0f);
+    if (first.flank_slot != 2 || second.flank_slot != 3 || first_target[2] != 1 || first_target[3] != 1)
+        failures++;
+
+    v.flank_slots = second_target;
+    v.now_tick += 6;
+    ai_step(&lib, &second, &v, 6.0f / 182.0f);
+    if (second.flank_slot != 2 || first_target[2] != 1 || first_target[3] != 0 || second_target[2] != 1)
+        failures++;
+
+    v.has_enemy = 0;
+    v.flank_slots = NULL;
+    ai_step(&lib, &second, &v, 6.0f / 182.0f);
+    ai_release_flank(&second);
+    if (second_target[2] != 0 || second.flank_slot != -1 || first_target[2] != 1)
+        failures++;
+
+    /* Exactly half a sector rounds up in DOS (0x39740). */
+    v.has_enemy = 1;
+    v.flank_slots = first_target;
+    v.self_x = 0;
+    v.self_z = 20000;
+    v.enemy_heading = -22.5f;
+    second.state = AI_ATTACK;
+    second.man = 1;
+    ai_step(&lib, &second, &v, 6.0f / 182.0f);
+    if (second.flank_slot != 3 || first_target[3] != 1) failures++;
+
+    /* A head-on DOS flanker checks its own incoming slots (0x3977b). */
+    ai_dos_rng draws = {.values = {1}};
+    ai_release_flank(&second);
+    second.dos_rng = &draws;
+    second.incoming_flank_slots[2] = 1;
+    second.dos_fire_at = 900;
+    v.enemy_heading = 0;
+    ai_step(&lib, &second, &v, 6.0f / 182.0f);
+    if (second.flank_slot != 6 || first_target[6] != 1 || draws.index != 1) failures++;
+    ai_dos_int = old_dos;
+}
+
 static void check_dos_aircraft_manoeuvres(void)
 {
     const int saved_dos = ai_dos_int;
@@ -305,6 +414,9 @@ int main(void)
     check_dos_lead_fire_gate();
     check_dos_random_table();
     check_dos_manoeuvre_deadlines();
+    check_dos_approach_radius();
+    check_dos_weave_throttle();
+    check_dos_flank_reservations();
     check_dos_aircraft_manoeuvres();
     if(failures) return 1;
     printf("PASS: %zu original GPS5 setup cases and %zu original DOS/Windows attack-reaction cases\n",

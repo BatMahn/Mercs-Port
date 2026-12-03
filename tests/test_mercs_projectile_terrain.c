@@ -127,6 +127,48 @@ static void dos_final_frame(void)
     combat_set_weapon_timing(old_dos);
 }
 
+static void dos_box_impact(void)
+{
+    /* Two segments from BET4 tick 21298, with the helicopter's bottom
+     * plane at y=10002. DOS reports integer contact coordinates. */
+    static const struct { float start[3], delta[3], contact[3]; } cases[] = {
+        {{3498, 9851, -13853}, {-1305, 695, -3101}, {3215, 10002, -14526}},
+        {{3500, 9860, -13859}, {-1310, 688, -3101}, {3230, 10002, -14499}},
+    };
+    const int old_dos = msim_dos_int;
+    msim_dos_int = 1;
+    combat_set_weapon_timing(1);
+    context = "BET4 DOS projectile box impact";
+    for (int i = 0; i < COUNT(cases); ++i) {
+        impact_capture cap = {0};
+        mech3d world = {.part_count = 1, .parts = calloc(1, sizeof *world.parts)};
+        assert(world.parts);
+        plane(world.parts, 10002, 10002, 20000);
+        world.parts[0].coll = 0;
+        msim *s = new_sim(&world, &cap);
+        free(s->bld);
+        s->bld = calloc(1, sizeof *s->bld);
+        assert(s->bld);
+        s->bld_count = 1;
+        s->bld[0].intact = 0;
+        s->bld[0].destroyed = -1;
+        s->bld[0].hp = 100;
+        ((terrain_t *)s->terrain)->thing_of[0] = 0;
+        set_shot(s, cases[i].start, cases[i].delta, 100);
+        s->fx_delta_ticks = 1;
+        combat_step(s, 1.0f / COMBAT_TICKS_PER_S);
+        consumer_steps++;
+        equal("projectile retired", s->shot_count, 0, 0);
+        equal("impact emitted", cap.n, 1, 0);
+        for (int axis = 0; axis < 3; ++axis) equal("impact coordinate", cap.p[axis], cases[i].contact[axis], 0);
+        msim_free(s);
+        free(s);
+        mech3d_free(&world);
+    }
+    msim_dos_int = old_dos;
+    combat_set_weapon_timing(old_dos);
+}
+
 static void dos_fixed_motion(void)
 {
     /* Executed the DOS 0x63fa8 frame integrator up to its collision call. */
@@ -323,7 +365,7 @@ int main(int argc,char **argv)
 {
     int i;
     if(argc!=4){fprintf(stderr,"usage: %s DOS.PRJ DEDICATED.PRJ TITANIUM.PRJ\n",argv[0]);return 2;}
-    dp_clear_roots();original_consumers();dos_final_frame();dos_fixed_motion();dos_projectile_birth();dos_projectile_slots(argv[1]);mixed_objects();native_identity_controls();titanium_branch_consumers();
+    dp_clear_roots();original_consumers();dos_final_frame();dos_box_impact();dos_fixed_motion();dos_projectile_birth();dos_projectile_slots(argv[1]);mixed_objects();native_identity_controls();titanium_branch_consumers();
     for(i=1;i<argc;i++)retained_scene(argv[i],i-1);
     printf("SUMMARY {\"checks\":%d,\"failures\":%d,\"original_case_consumers\":%d,\"titanium_branch_consumers\":%d,\"combat_step_calls\":%d,\"archive_world_sweeps\":%d,\"archive_count\":3,\"mission_steps\":0}\n",checks,failures,original_rows,titanium_rows,consumer_steps,archive_sweeps);
     return failures?1:0;

@@ -1,11 +1,13 @@
 /* Windows resources for mercs.exe: the program icon (Explorer, taskbar, and SDL's window class all use icon 1)
  * and version information. mercsport.ico: the Mercenaries icon (packaging/macos/mercsport.icns), its 16 / 32 / 64 /
  * 128 / 256 frames as drawn and 24 / 48 resampled. */
+#include "mercsversion.h"
+
 1 ICON "mercsport.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,0,0,0
-PRODUCTVERSION  1,0,0,0
+FILEVERSION     MERCS_VERSION_NUMBERS
+PRODUCTVERSION  MERCS_VERSION_NUMBERS
 FILEOS          0x40004
 FILETYPE        0x1
 BEGIN
@@ -14,8 +16,8 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "MechWarrior 2: Mercenaries (64-bit port)"
-      VALUE "FileVersion", "1.0.0"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "FileVersion", MERCS_VERSION_STRING
+      VALUE "ProductVersion", MERCS_VERSION_STRING
       VALUE "ProductName", "Mercs-Port"
       VALUE "OriginalFilename", "mercs.exe"
       VALUE "InternalName", "mercs"

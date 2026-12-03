@@ -324,6 +324,14 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
     return 0;
 }
 
+void ai_release_flank(ai_mind *m)
+{
+    if (m->flank_owner) m->flank_owner[m->flank_slot]--;
+    m->flank_owner = NULL;
+    m->flank_slot = -1;
+    m->flank_face = 0;
+}
+
 static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
 {
     const unsigned hz = ai_dos_int ? 182u : 181u;
@@ -414,10 +422,14 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
              * 0x10020d00), and kept */
             if (m->flank_slot < 0) {
                 float rel = wrap180(atan2f(v->self_x - v->enemy_x, v->self_z - v->enemy_z) * 180.0f / 3.14159265f - v->enemy_heading);
-                int sector = ((int)lrintf(rel / 45.0f) + 8) % 8, slot, k2;
+                int sector = ai_dos_int ? (int)((rel < 0 ? rel + 360.0f : rel) / 45.0f + 0.5f) % 8
+                                        : ((int)lrintf(rel / 45.0f) + 8) % 8;
+                int slot, k2;
                 if (sector == 0) {                         /* in front: a side at random, the other if taken */
                     slot = ai_rand(m, 2) ? 2 : 6;
-                    if (v->flank_slots && v->flank_slots[slot]) slot = slot == 2 ? 6 : 2;
+                    /* DOS 0x3977b checks the attacker's own incoming slot here. */
+                    const int *occupied = ai_dos_int ? m->incoming_flank_slots : v->flank_slots;
+                    if (occupied && occupied[slot]) slot = slot == 2 ? 6 : 2;
                 } else if (sector >= 2 && sector <= 4) {
                     slot = 4;
                     for (k2 = 2; k2 <= 4; k2++) if (!v->flank_slots || !v->flank_slots[k2]) { slot = k2; break; }
@@ -427,7 +439,8 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
                 } else {
                     slot = sector == 1 ? 3 : 5;            /* 1 -> 3, 7 -> 5 */
                 }
-                if (v->flank_slots) v->flank_slots[slot]++;
+                m->flank_owner = v->flank_slots;
+                if (m->flank_owner) m->flank_owner[slot]++;
                 m->flank_slot = slot;
             }
             if (ai_dos_int) m->dos_man_aux_at = v->now_tick + 546;   /* 0x37212 */
@@ -453,11 +466,23 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
         *dist = -1.0f;   /* tell the caller to steer to the flank point */
         break;
     }
-    case 2: case 3: {   /* 0x1001faf0: done within max(1, closing cm/tick x 0.12987) x 80 m (0x100208f0) */
-        float k = closing(m, d, ticks) * 0.12987013f;
+    case 2: case 3: {
         *R = 5500.0f;
-        if (k < 1.0f) k = 1.0f;
-        if (d <= k * 8000.0f) done = 1;
+        if (ai_dos_int) {
+            /* DOS 0x38360 divides the closing speed to whole cm/tick
+             * before converting it to the Q16 radius multiplier. */
+            const int32_t distance = (int32_t)d;
+            int32_t speed = 0;
+            if (v->delta_ticks > 0) {
+                speed = ((int32_t)m->last_dist - distance) / v->delta_ticks;
+                m->last_dist = d;
+            }
+            const int64_t scale = (int64_t)speed * 65536 * 65536 / 500000;
+            done = (int64_t)distance * 65536 <= (scale > 65536 ? scale : 65536) * 8000;
+        } else {
+            const float scale = closing(m, d, ticks) * 0.12987013f;
+            done = d <= fmaxf(1.0f, scale) * 8000.0f;
+        }
         if (m->man == 3 && !ai_dos_int) {
             m->weave_ticks += ticks;
             if (m->weave_ticks >= 543.0f) { m->weave_ticks = 0; m->weave = -m->weave; }
@@ -562,7 +587,7 @@ static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R,
     /* 0x3756b checks the DOS deadline after the active manoeuvre's callback. */
     const int expired = ai_dos_int ? m->dos_man_at && v->now_tick >= m->dos_man_at : m->man_ticks >= m->man_limit;
     if (done || expired || m->forced_man != -1) {
-        if (m->man == 1 && m->flank_slot >= 0 && v->flank_slots) { v->flank_slots[m->flank_slot]--; m->flank_slot = -1; }
+        if (m->man == 1) ai_release_flank(m);
         m->prev_man = m->man;
         m->man = -1;
         m->reverse = 0;   /* 0x1001f500: 8 / 10 clear +0x2f */
@@ -662,6 +687,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
     if (m->state != AI_GODIRECT) m->to_navref = 0;
     if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
     if (m->state != AI_ATTACK && m->man >= 0) { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
+    if (m->flank_slot >= 0 && (m->state != AI_ATTACK || m->man != 1 || !v->has_enemy || m->flank_owner != v->flank_slots))
+        ai_release_flank(m);
     if (m->state != AI_ATTACK) m->jet = 0;
     m->wants_fire = 0;
     if (!ai_dos_int) m->next_fire -= ticks;
@@ -752,6 +779,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);
         m->turn = ai_nav_turn(err);   /* the DOS edition: whole degrees (DOS 0x229e0, from 0x2c472 / 0x2d230..0x2d3d8) */
+        float pursuit_turn = m->turn;
         if (m->state == AI_ATTACK && m->man == 3) {
             m->turn += 450.0f * m->weave;
             if (ai_dos_int && v->now_tick >= m->dos_man_aux_at) {
@@ -775,9 +803,11 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
             else if (dist >= R) ti = 0x333;
             else ti = 0;
             if (full_attack || (ai_dos_int && aircraft_class(v))) ti = 0x400;
-            /* DOS 0x2bff0, 0x2c02e and 0x2c062 scale throttle before
-             * changing the steering input. Attack handlers have their own order. */
-            float throttle_turn = ai_dos_int && m->state != AI_ATTACK ? turn0 : m->turn;
+            /* DOS navigation scales throttle before changing steering. The
+             * weaving attack computes throttle before adding the weave (0x372bd). */
+            float throttle_turn = m->turn;
+            if (ai_dos_int && m->state != AI_ATTACK) throttle_turn = turn0;
+            if (ai_dos_int && m->state == AI_ATTACK && m->man == 3) throttle_turn = pursuit_turn;
             int turn_q16 = (int)(fabsf(throttle_turn) * 65536.0f);
             if (ti != 0 && turn_q16 >> 16 > 0x2d) {
                 ti = (0x4000000 - (int)((double)turn_q16 * (2.0 / 3.0))) >> 16;

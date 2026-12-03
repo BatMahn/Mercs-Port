@@ -151,6 +151,8 @@ jobs:
   build-windows:
     needs: version
     runs-on: ubuntu-24.04   # cross-compiled with MinGW-w64; SDL3.dll ships beside mercs.exe
+    env:
+      MERCS_VERSION: ${{ needs.version.outputs.number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -172,6 +174,7 @@ jobs:
             echo 'The Mercs executable unexpectedly imports OpenGL.' >&2
             exit 1
           fi
+          strings -el -n 3 mercs.exe | grep -Fx "$MERCS_VERSION"
           cp mercs.exe "$SDL3_DIR/bin/SDL3.dll" dist/Mercs-Port/
           cp -r assets dist/Mercs-Port/
           cp README.md FOLDER_SETUP.md THIRD_PARTY.md dist/Mercs-Port/

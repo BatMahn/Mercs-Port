@@ -106,9 +106,9 @@ What is still open in the Mercenaries port, in plain language.
     velocity and strikes at tick 1882. The location damage and later missile impacts still vary across the replays.
   - **BET4's rescue helicopter.** SAM aiming, rapid re-selection, projectile travel and damage use the DOS mission
     clock. The helicopter keeps its previous pose through projectile impacts and debris bounces, then moves before the
-    objective check. One paired replay matches all 77,721 recorded shared random draws. In six of seven stationary
-    replays with player damage disabled, both engines announce the helicopter's loss on the same DOS tick. In the
-    seventh, the port announces it 4.5 seconds early.
+    objective check. Box impacts now place debris at the DOS fixed-point contact. Both engines announce the
+    helicopter's loss on the same tick in all seven stationary replays with player damage disabled. Other frame
+    schedules and player-driven escort routes remain open.
   - **BIG1's Atlas route.** An NPC selecting the parked Atlas as its target no longer powers it up in the DOS profile.
     The Atlas can still wake through a group sighting. In one paired run it stays parked until the scripted order at
     tick 33128 in both engines, then takes a different route around the industrial buildings and reaches the objective

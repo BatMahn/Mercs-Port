@@ -306,7 +306,8 @@ scripted objective remains observable while the player stays parked. Times below
 | SPA3 | Opening volley at tick 1838 and the first laser hit at tick 1882. The laser starts at (-8346, 1716, 20592) cm with the same fixed-point velocity. |
 | WOL1 | WOL1NUK1 activates at tick 25863 (142.105 s in the native clock) and WOL1NUK2 at tick 52254 (287.110 s). |
 | GRA1 | After ejection at tick 2029, the exit manager sees the camera signal on the next frame. Both runs flush radio at tick 3208 and return at tick 3311. |
-| BET4 | The original order is projectile collision, SAM controller, debris and smoke, moving helicopter, then objective evaluation. Six of seven controlled replays announce the helicopter's loss on the same tick in both engines. |
+| BET4 | The original order is projectile collision, SAM controller, debris and smoke, moving helicopter, then objective evaluation. Fixed-point world-box contacts restore the debris-smoke cutoff in the replay that diverged. All seven controlled replays announce the helicopter's loss on the same tick in both engines, including tick 25533 in that replay. |
+| MCC1 | Mech speed uses the previous throttle reading, and the approach break-off radius uses the closing speed truncated to whole cm per tick. The earlier trace matches 135 opening random draws and the Commando's first launch at tick 2710. A second trace matches 162 opening draws, then diverges on a footstep. Later launches remain sensitive to movement and sound timing. |
 | BIG1 | The scripted Atlas order is issued at tick 33128 in the tracked avoidance run. The Atlas's subsequent route and objective arrival still differ. |
 
 The scripted career regression walks both careers through settlement and ending states using controlled mission outcomes.

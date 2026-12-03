@@ -1032,7 +1032,11 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
  * clears it and runs startup again; NONPSTRT 0x104 at the mech once the player is up) */
 static unsigned rnd_ms(unsigned *x);
 static void positional_sound(msim *s, int sound, const float pos[3], int mirror);
-static void ai_power_down(msim *s, int i) { if (s->powered_down) s->powered_down[i] = 1; }
+static void ai_power_down(msim *s, int i)
+{
+    if (s->powered_down) s->powered_down[i] = 1;
+    if (s->minds) ai_release_flank(&s->minds[i]);
+}
 /* a unit's state 0 -> 1 (0x1001ab71): an enemy (0x10019040 == 1) NONPSTRT 0x104 only once the player is up (+0x15 &
  * 0x20), any other MECTURX2 0x10c - both at the mech (Mercs0x100220ab/0x100220d5) */
 static void unit_startup_sound(msim *s, int i)
@@ -1730,6 +1734,23 @@ static float dos_ai_leg_step(int32_t *rate, int32_t demand, float heading, int t
     int32_t angle = (int32_t)lrintf(heading * 65536.0f);
     angle += (int32_t)((uint32_t)*rate * (uint32_t)ticks) / 182;
     return wrap180((float)angle / 65536.0f);
+}
+
+/* DOS 0x32881 prepares the speed demand from the last throttle reading.
+ * Both servos then advance on the next movement pass (0x30d17/0x30d22). */
+static void dos_ai_mech_drive(ai_mind *m, float top, int reverse, int enabled, int ticks)
+{
+    const float speed_scale = 65536.0f / 182.0f;
+    const int32_t throttle = (int32_t)lrintf(m->thr_servo * 1024.0f);
+    const int32_t throttle_target = enabled ? (int32_t)lrintf(m->throttle * 1024.0f) : 0;
+    const int32_t stride = (int32_t)lrintf(top * speed_scale / 1024.0f);
+    int32_t speed_target = enabled && throttle >= 32 ? throttle * stride : 0;
+    if (reverse) speed_target = -(speed_target >> 1);
+    const int32_t speed = dos_servo_step((int32_t)lrintf(m->spd_servo * speed_scale),
+                                        speed_target, ticks, m->drive_slow ? 91 : 36);
+    m->thr_servo = dos_servo_step(throttle, throttle_target, ticks, 36) / 1024.0f;
+    m->spd_servo = (float)speed / speed_scale;
+    m->speed += (m->spd_servo - m->speed) * fminf(1.0f, ticks / 45.0f);
 }
 
 /* DOS 0x31248–0x3129f moves each world axis using the velocity at
@@ -3007,8 +3028,10 @@ static void actor_motion_step(msim *s, int i, int32_t dt_ms, float dt, const ai_
             int move_ticks = sdt == dt ? s->fx_delta_ticks : (int)lrintf(sdt * 182.0f);
             int revp = ac->unit_class == 4 ? m->reverse : (s->anim_pl && ac->have_anim && s->anim_pl[i].cur == 2);
             float steer_speed = m->spd_servo;
-            msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, m->throttle, revp ? -0.5f : 1.0f, top,
-                            !(s->units[i].shutdown || s->units[i].immobile), m->drive_slow, sdt * 182.0f);
+            const int drive = !(s->units[i].shutdown || s->units[i].immobile);
+            if (dos_mech) dos_ai_mech_drive(m, top, revp, drive, move_ticks);
+            else msim_drive_step(&m->thr_servo, &m->spd_servo, &m->speed, m->throttle, revp ? -0.5f : 1.0f, top,
+                                 drive, m->drive_slow, sdt * 182.0f);
             if (freev) m->speed = v0;
             kmh = fabsf(m->spd_servo) * 0.036f;
             rate = m->turn / 1024.0f * 90.0f * cosf((kmh < 80.0f ? kmh : 80.0f) * 3.14159265f / 180.0f);   /* by c[0xb] x 6.516 (0x1001a180) */
@@ -3294,7 +3317,9 @@ static void pose_actors(msim *s, float dt)
                 if (s->anim_pl[i].cur == 2 && gait > 2) gait = 2;
                 if (m->reverse) req = 2;
             }
-            ev = anim_player_step(&ac->anim, &s->anim_pl[i], req, gait, rate, dt * 182.0f);
+            /* DOS 0x22065 advances the keys by the change in the whole-tick clock. */
+            float gait_ticks = msim_dos_int ? (float)s->fx_delta_ticks : dt * 182.0f;
+            ev = anim_player_step(&ac->anim, &s->anim_pl[i], req, gait, rate, gait_ticks);
             if ((ev & ANIM_EV_STEP) && !s->units[i].destroyed) {
                 /* DOS 0x26930 substitutes NONFOOT for the non-player ASND. */
                 if (msim_dos_int) s->units[i].footstep_sound = MERCS_SOUND_FOOTSTEP_OTHER;
@@ -3414,6 +3439,9 @@ void msim_step(msim *s, int32_t dt_ms)
     if (s->star_post && s->minds && s->engage && s->cmd) group_assign(s, s->player_table, -1, s->star_post - 2);   /* the player leads: its tick */
     s->star_post = 0;
     for (i = 0; s->minds && s->ai_ok && i < s->actor_count; i++) {
+        if (!s->armed[i] || s->units[i].destroyed) ai_release_flank(&s->minds[i]);
+    }
+    for (i = 0; s->minds && s->ai_ok && i < s->actor_count; i++) {
         world_actor *ac = &s->actors[i];
         ai_mind *m = &s->minds[i];
         const int dos_turret = msim_dos_int && ac->unit_class == 3;
@@ -3446,7 +3474,6 @@ void msim_step(msim *s, int32_t dt_ms)
         v.skill = ac->ai_skill;
         v.twist_limit = s->twist_limit ? s->twist_limit[i] : 90.0f;
         v.self_x = (float)ac->mech.origin[0]; v.self_z = (float)ac->mech.origin[2];
-        v.flank_slots = s->flank_slots;
         /* A player projectile records its victim on impact. DOS control-2
          * AI finds other attackers through its AIT rules (0x2b0c8). An
          * opponent selecting this unit as its target cannot wake it by itself. */
@@ -3635,6 +3662,8 @@ void msim_step(msim *s, int32_t dt_ms)
             }
         }
     star_done:
+        if (v.has_enemy && enemy_who >= -1)
+            v.flank_slots = enemy_who == -1 ? s->player_flank_slots : s->minds[enemy_who].incoming_flank_slots;
         if ((v.dos_standard_fire || v.dos_lead_fire) && v.has_enemy) {
             /* DOS's cached firing elevation is measured from the body
              * center (0x350fc / 0x354cf), including for a fixed target point. */
@@ -3702,7 +3731,10 @@ void msim_step(msim *s, int32_t dt_ms)
         }
         if (s->sd_at && s->sd_at[i] && s->now > s->sd_at[i]) { s->sd_at[i] = 0; self_destruct(s, i); }
         if (s->ai_who) s->ai_who[i] = m->state == AI_ATTACK && v.has_enemy ? enemy_who : -2;
-        if (s->cmd && s->cmd[i] == MSIM_CMD_SHUTDOWN) { m->state = AI_SHUTDOWN; m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->target = 0; }
+        if (s->cmd && s->cmd[i] == MSIM_CMD_SHUTDOWN) {
+            m->state = AI_SHUTDOWN; m->throttle = 0; m->turn = 0; m->wants_fire = 0; m->target = 0;
+            ai_release_flank(m);
+        }
         if (msim_dos_int) {
             if (s->avoid_turn && s->avoid_side && !m->rule_fired && !s->units[i].offline && !s->units[i].shutdown &&
                 (m->state == AI_TARGET || (m->state >= AI_FLEE && m->state <= AI_GODIRECT))) {
@@ -5206,6 +5238,38 @@ static int32_t dos_projectile_axis(int32_t velocity, int32_t acceleration, int t
     return (int32_t)(((int64_t)average * ticks) >> 16);
 }
 
+/* DOS 0x26158 and 0x24ea8 project a box impact by an integer distance
+ * along a Q16 direction. The resulting point feeds the effect proximity
+ * check, so a one-centimeter difference can change later random draws. */
+static void dos_projectile_box_point(const mech3d_part *part, const float start[3],
+                                     const float delta[3], float contact[3])
+{
+    float lower[3], upper[3];
+    if (part->coll < 0 || part->coll > 1 || part_box(part, lower, upper) != 0) return;
+
+    int32_t direction[3] = {(int32_t)delta[0], (int32_t)delta[1], (int32_t)delta[2]};
+    int32_t length = fx_near_distance(direction[0], direction[1], direction[2]);
+    if (length <= 0) return;
+    if (length > 3000) {   /* 0x640ee uses the Euclidean direction for longer steps. */
+        const double x = direction[0], y = direction[1], z = direction[2];
+        const double exact_length = sqrt(x * x + y * y + z * z);
+        const double scale = 65536.0 / exact_length;
+        for (int axis = 0; axis < 3; ++axis) direction[axis] = (int32_t)(direction[axis] * scale);
+        length = (int32_t)(exact_length + 0.5);
+    } else dos_normalize_projectile(direction);
+
+    int32_t distance = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!direction[axis]) continue;
+        const int64_t bound = (int32_t)(direction[axis] > 0 ? lower[axis] : upper[axis]);
+        const int64_t entry = (bound - (int32_t)start[axis]) * 65536 / direction[axis];
+        if (entry > length) return;
+        if (entry > distance) distance = (int32_t)entry;
+    }
+    for (int axis = 0; axis < 3; ++axis)
+        contact[axis] = start[axis] + (float)dos_q16_product(distance, direction[axis]);
+}
+
 static void projectiles_step(msim *s, float movement_ticks)
 {
     char line[200];
@@ -5295,6 +5359,7 @@ static void projectiles_step(msim *s, float movement_ticks)
                     hit_unit = -2;
                     float hp3[3] = {o[0] + dv[0] * tb, o[1] + dv[1] * tb, o[2] + dv[2] * tb};
                     int b2 = debris < 0 ? shot_thing(s, part) : -1;
+                    if (msim_dos_int && b2 >= 0) dos_projectile_box_point(&s->world->parts[part], o, dv, hp3);
                     projectile_segment_impact(s, sh, hp3, o, dv, debris >= 0 ? 0 : b2 >= 0 ? FX_HIT_STRUCT : FX_HIT_GROUND, -2, -1);
                     if (debris >= 0) debris_damage(s, debris, (int32_t)((uint32_t)combat_weapon_damage(sh->weapon) << 16));
                     if (b2 >= 0) building_damage(s, b2, combat_weapon_damage(sh->weapon), sh->owner, hp3);

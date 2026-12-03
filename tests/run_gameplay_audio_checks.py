@@ -22,7 +22,7 @@ CASES = (
     ('modes', 8, '5-6:z', '0.5:l,1:l,1.5:l,2:l,2.5:f3,3:f3,4:f11,4.5:f11,6.5:ctrl+z'),
     ('ammo-power', 9, '0.7-0.8:w,1.7-1.8:w',
      '1:k,3:s,3.2:k,3.5:s,6:k,6.5:k'),
-    ('eject', 4, '', '1:ctrl+alt+e'),
+    ('eject', 4, '', '0.5:f3,1:ctrl+alt+e,2:f3'),
 )
 NAMES = {149:'IREDMODE',167:'JETTISON',214:'MECBEJXX',240:'MECHUDON',
          253:'MECOMBEP',263:'MECSHTD1',268:'MECTURX2',347:'VIEWZOOM'}
@@ -108,8 +108,12 @@ def main():
                     assert all(float(t)>=6 for t in re.findall(r'SFXLOG ([\d.]+) snd 167 ',log)),(ed,tag,'shutdown jettison emitted a cue')
                     expected=(167,263,268)
                 else:
-                    assert submitted[214]==1 and any(s.get('dead')=='1' and s.get('ejected')=='1' for s in states),(ed,tag,'eject input failed',submitted)
-                    expected=(214,)
+                    assert any(s['satmap'] == '1' and s['dead'] == '0' for s in states), (ed, tag, 'map never opened')
+                    ejected = [s for s in states if s['ejected'] == '1']
+                    assert submitted[214] == 1 and ejected, (ed, tag, 'eject input failed', submitted)
+                    assert all(s['camode'] == '4' and s['satmap'] == '0' for s in ejected), (ed, tag, 'map obscured the ejection camera')
+                    assert submitted[253] == 1, (ed, tag, 'map reopened after ejection', submitted)
+                    expected=(214,253)
                 assert all(accepted[i]>=1 for i in expected),(ed,tag,'submission failed to reach mixer',accepted)
                 report['cases'].append(dict(edition=ed,name=tag,submitted=dict(submitted),accepted=dict(accepted),
                                            records={i:metadata[i] for i in expected},state_samples=len(states),
