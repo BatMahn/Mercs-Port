@@ -94,6 +94,12 @@ static void original_consumers(void)
         combat_guidance(f->delta, f->velocity, a, f->ticks, f->torpedo, f->dos);
         for (j = 0; j < 3; j++) assert(a[j] == f->want[j]);
     }
+    {
+        /* 0x64871 truncates 100.75 down, but keeps 101 out of range. */
+        int32_t a[3] = {0}, v[3] = {655360, 0, -655360};
+        assert(combat_guidance((const int32_t[3]){100, 2, -1}, v, a, 6, 0, 1));
+        assert(!combat_guidance((const int32_t[3]){100, 2, -2}, v, a, 6, 0, 1));
+    }
     for (i = 0; i < COUNT(original_attach); i++) {
         const original_attach_case *f = &original_attach[i];
         fx_defs *defs = calloc(1, sizeof *defs); fx_world *w = calloc(1, sizeof *w);

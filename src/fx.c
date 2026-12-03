@@ -129,6 +129,7 @@ int fx_load(prj_archive *a, fx_defs *d)
         d->anim[k] = -1;
         for (si = 0; si < FX_CARD_SLOTS; si++) d->control[k][si] = d->render[k][si] = -1;
     }
+    for (k = 0; k < FX_CARD_SLOTS; ++k) d->chunk_model[k] = (uint8_t)(k & 1);
 
     /* frames: mw2_xpl1 */
     if (prj_read_named(a, "BWD", "MW2_XPL1", &r) == 0) {
@@ -189,6 +190,10 @@ int fx_load(prj_archive *a, fx_defs *d)
             if (type < 0 || type >= FX_TYPES) continue;
             si = d->slots[type]++;
             if (si >= FX_CARD_SLOTS) continue;
+            if (type == 11 && model >= 0) {
+                const int alternate = prj_find_id(a, prj_find_type(a, "POLY"), "CHUNKER2");
+                if (alternate >= 0) d->chunk_model[si] = model == alternate;
+            }
             d->control[type][si] = texslot >= 0 && texslot < 512 ? texslot : -1;
             d->render[type][si] = d->control[type][si];
             if (si > 0 && model >= 0) {   /* every pool object has its own polygon texture binding */

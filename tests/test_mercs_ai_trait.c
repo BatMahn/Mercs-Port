@@ -44,8 +44,9 @@ static void check_reaction(const mercs_ai_reaction_case *c)
 
 static void check_dos_fire_pitch(void)
 {
-    static const struct { int dos; float pitch; int fire; } cases[] = {
-        {1, 9.99f, 1}, {1, 10.0f, 0}, {1, -10.0f, 0}, {0, 10.0f, 1}
+    static const struct { int dos; float pitch, body_pitch; int fire; } cases[] = {
+        {1, 9.99f, 0, 1}, {1, 10.0f, 0, 0}, {1, -10.0f, 0, 0}, {0, 10.0f, 0, 1},
+        {1, 0, 10.0f, 0}, {1, 10.0f, 10.0f, 1},
     };
     ai_library lib = {0};
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -56,6 +57,7 @@ static void check_dos_fire_pitch(void)
         m.rng = 0;
         m.pitch = cases[i].pitch;
         v.dos_standard_fire = cases[i].dos;
+        v.dos_body_pitch = cases[i].body_pitch;
         ai_step(&lib, &m, &v, 0.0f);
         if (m.wants_fire != cases[i].fire || m.rng != 12345u) {
             fprintf(stderr, "Fire pitch %.2f, DOS %d: expected %d got %d, RNG %u\n",
@@ -117,6 +119,173 @@ static void check_target_entry_timer(void)
     ai_dos_int = old_dos;
 }
 
+static void check_dos_lead_fire_gate(void)
+{
+    /* 0x39902 compares the lagged bearing against a one-degree window
+     * and still requires the lagged pitch to be inside ten degrees. */
+    static const struct { float twist, pitch; int fire; } cases[] = {
+        {18.01f, 11.99f, 1}, {18.0f, 11.99f, 0}, {20.0f, -8.0f, 0}
+    };
+    ai_library lib = {0};
+    int old_dos = ai_dos_int;
+    ai_dos_int = 1;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        ai_view v = {.has_enemy = 1, .enemy_is_player = 1, .enemy_dist = 30000,
+            .enemy_bearing = -60, .enemy_elev = -30, .heading = 1,
+            .dos_lead_fire = 1, .lead_bearing = 20, .lead_elev = 2};
+        ai_mind m;
+        ai_init(&m, AIP_DEFLT);
+        m.state = AI_TARGET;
+        m.rng = 0;
+        m.twist = cases[i].twist;
+        m.pitch = cases[i].pitch;
+        ai_step(&lib, &m, &v, 0);
+        if (m.wants_fire != cases[i].fire || m.twist_demand != 18.984375f ||
+            m.pitch_demand != 1.9921875f) failures++;
+    }
+    ai_dos_int = old_dos;
+}
+
+static void check_dos_random_table(void)
+{
+    /* The raw table entries at the wrap and the first three draws in GRA1
+     * on OmarDell. Seed 93 reached DOS 0x5c6e0. */
+    static const unsigned first[] = {25866, 2286, 21681};
+    static const unsigned last[] = {12387, 8136, 11354};
+    ai_dos_rng mission = {0};
+    ai_mind a, b;
+    ai_init(&a, -1);
+    ai_init(&b, -1);
+    ai_dos_rng_seed(&mission, 93);
+    a.dos_rng = b.dos_rng = &mission;
+    if (ai_rand(&a, 10) != first[0] % 10 || ai_rand(&b, 364) != first[1] % 364 ||
+        ai_dos_rng_roll(&mission, 32768) != first[2]) {
+        fputs("DOS minds did not consume the captured mission draw sequence\n", stderr);
+        failures++;
+    }
+    for (unsigned i = 3; i < 124; i++) (void)ai_dos_rng_roll(&mission, 32768);
+    for (unsigned i = 0; i < 3; i++) {
+        if (ai_rand(&a, 32768) != last[i]) failures++;
+    }
+    if (mission.index != 0 || ai_rand(&b, 32768) != first[0]) {
+        fputs("DOS random table did not wrap after 127 entries\n", stderr);
+        failures++;
+    }
+    /* Executed the signed table initializer and consumer in the DOS image. */
+    static const int signed_first[] = {1642, -263, -828, 317};
+    static const int signed_last[] = {-502, 310, 270, -608};
+    for (unsigned i = 0; i < 127; i++) {
+        int value = ai_dos_rng_gaussian(&mission);
+        if ((i < 4 && value != signed_first[i]) || (i >= 123 && value != signed_last[i - 123])) failures++;
+    }
+    if (mission.index != 1 || mission.gaussian_index != 0 ||
+        ai_dos_rng_gaussian(&mission) != signed_first[0]) failures++;
+}
+
+static void check_dos_manoeuvre_deadlines(void)
+{
+    ai_library lib = {0};
+    ai_view v = {.has_enemy = 1, .enemy_dist = 40000, .now_tick = 170, .delta_ticks = 90};
+    ai_mind m;
+    const int old_dos = ai_dos_int;
+    ai_dos_int = 1;
+    ai_init(&m, -1);
+    m.state = AI_ATTACK;
+    m.forced_man = 1;
+    m.throttle = 0.25f;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man != 1 || m.dos_man_at != 3810 || m.flank_slot != -1 || m.throttle != 0.25f) {
+        fputs("DOS attack ran the flank movement on its assignment tick\n", stderr);
+        failures++;
+    }
+    v.now_tick = 200;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.dos_man_aux_at != 746) {
+        fputs("DOS flank refresh did not start on the next controller tick\n", stderr);
+        failures++;
+    }
+    v.now_tick = 745;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.dos_man_aux_at != 746) failures++;
+    v.now_tick = 746;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.dos_man_aux_at != 1292) failures++;
+    v.now_tick = 3809;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man != 1) failures++;
+    v.now_tick = 3810;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man != -1 || m.prev_man != 1) {
+        fputs("DOS manoeuvre did not expire at its absolute deadline\n", stderr);
+        failures++;
+    }
+
+    ai_init(&m, -1);
+    m.state = AI_ATTACK;
+    m.forced_man = 9;
+    ai_step(&lib, &m, &v, 0.5f);
+    v.now_tick = 3900;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man_phase != 1 || m.dos_man_aux_at != 4082) failures++;
+    v.now_tick = 4082;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man_phase != 1) failures++;
+    v.now_tick = 4083;
+    ai_step(&lib, &m, &v, 0.5f);
+    if (m.man_phase != 2) {
+        fputs("DOS jump phase did not wait until after its deadline\n", stderr);
+        failures++;
+    }
+    ai_dos_int = old_dos;
+}
+
+static void check_dos_aircraft_manoeuvres(void)
+{
+    const int saved_dos = ai_dos_int;
+    ai_dos_int = 1;
+    for (int unit_class = 2; unit_class <= 8; unit_class += 6) {
+        ai_dos_rng draws = {.values = {1, 1, 3}};
+        ai_mind m;
+        ai_view v = {.unit_class = unit_class, .has_enemy = 1, .enemy_dist = 2000,
+            .contact = 1, .now_tick = 200, .delta_ticks = 8, .self_x = 1000, .self_z = 2000};
+        ai_init(&m, -1);
+        m.dos_rng = &draws;
+        if (choose_manoeuvre(&m, &v) != 3) failures++;
+        m.prev_man = 3;
+        if (choose_manoeuvre(&m, &v) != 13) failures++;
+        start_manoeuvre(&m, &v, 13);
+        if (m.dos_man_at != 18400 || m.air_pass_slot != 3 || draws.index != 3) failures++;
+        m.state = AI_ATTACK;
+        float radius = 0, distance = v.enemy_dist;
+        attack_manoeuvre(&m, &v, 8, &radius, &distance);
+        if (radius != 3000 || distance != 2000 || m.man_phase != 1 ||
+            m.flank_x != 23500 || m.flank_z != 13250) failures++;
+        v.self_x = m.flank_x;
+        v.self_z = m.flank_z;
+        attack_manoeuvre(&m, &v, 8, &radius, &distance);
+        if (distance != -1 || m.man_phase != 0 || m.man != 13 || draws.index != 3) failures++;
+
+        ai_library lib = {0};
+        ai_init(&m, -1);
+        m.state = AI_GODIRECT;
+        m.to_navref = 1;
+        v.navref_ok = 1;
+        v.navref_dist = 1000;
+        v.navref_radius = 3000;
+        ai_step(&lib, &m, &v, 8.0f / 182.0f);
+        if (m.throttle != 1.0f) failures++;
+    }
+    ai_dos_rng draws = {.values = {1}};
+    ai_mind m;
+    ai_view v = {.unit_class = 1, .enemy_dist = 20000, .self_x = 1000, .self_z = 2000,
+        .enemy_x = 50000, .enemy_z = -50000};
+    ai_init(&m, -1);
+    m.dos_rng = &draws;
+    start_manoeuvre(&m, &v, 7);
+    if (m.flank_x != 11000 || m.flank_z != 7000 || draws.index != 1) failures++;
+    ai_dos_int = saved_dos;
+}
+
 int main(void)
 {
     size_t i;
@@ -133,6 +302,10 @@ int main(void)
         check_reaction(&mercs_ai_reaction_cases[i]);
     check_dos_fire_pitch();
     check_target_entry_timer();
+    check_dos_lead_fire_gate();
+    check_dos_random_table();
+    check_dos_manoeuvre_deadlines();
+    check_dos_aircraft_manoeuvres();
     if(failures) return 1;
     printf("PASS: %zu original GPS5 setup cases and %zu original DOS/Windows attack-reaction cases\n",
            sizeof mercs_ai_setup_cases/sizeof mercs_ai_setup_cases[0],i);

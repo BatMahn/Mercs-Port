@@ -66,8 +66,10 @@ static void plane(mech3d_part *p,int left,int right,int extent)
 static void original_consumers(void)
 {
     int edition,i;
+    const int old_dos = msim_dos_int;
     combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
     for(edition=0;edition<2;edition++){
+        msim_dos_int = edition == 0;
         combat_set_weapon_timing(edition==0);
         for(i=0;i<COUNT(original_projectile_cases);i++){
             const original_projectile_case *f=&original_projectile_cases[i];
@@ -94,6 +96,122 @@ static void original_consumers(void)
             msim_free(s);free(s);mech3d_free(&world);
         }
     }
+    msim_dos_int = old_dos;
+}
+
+static void dos_final_frame(void)
+{
+    const int old_dos = msim_dos_int;
+    const float from[3] = {0, 1000, 0}, velocity[3] = {100, -50, 200};
+    mech3d world = {0};
+    impact_capture cap = {0};
+    world.part_count = 1;
+    world.parts = calloc(1, sizeof *world.parts);
+    assert(world.parts);
+    plane(&world.parts[0], 800, 800, 10000);
+    msim *s = new_sim(&world, &cap);
+    set_shot(s, from, velocity, 1);
+    s->fx_delta_ticks = 5;
+    context = "DOS tests the whole final projectile frame before retiring it";
+    msim_dos_int = 1;
+    combat_set_weapon_timing(1);
+    combat_step(s, 5.0f / COMBAT_TICKS_PER_S);
+    consumer_steps++;
+    equal("retired", s->shot_count, 0, 0);
+    equal("impact", cap.n, 1, 0);
+    equal("hit x", cap.p[0], 400, 0.02);
+    equal("hit y", cap.p[1], 800, 0.02);
+    equal("hit z", cap.p[2], 800, 0.02);
+    msim_free(s); free(s); mech3d_free(&world);
+    msim_dos_int = old_dos;
+    combat_set_weapon_timing(old_dos);
+}
+
+static void dos_fixed_motion(void)
+{
+    /* Executed the DOS 0x63fa8 frame integrator up to its collision call. */
+    static const struct {
+        int tick;
+        int32_t initial[3], velocity[3], acceleration[3], end[3], end_velocity[3];
+    } cases[] = {
+        {7, {-91,800,125}, {655361,-655361,32768}, {1,-1,0}, {-21,729,128}, {655368,-655368,32768}},
+        {33, {-91,800,125}, {8912882,-24873,16842640}, {1621,-2103,-775}, {4410,770,8599}, {8966375,-94272,16817065}},
+        {5, {0,1000,0}, {5275648,-294912,-5275648}, {0,0,0}, {402,977,-403}, {5275648,-294912,-5275648}},
+        {0, {500,601,702}, {43962,-23454,56291}, {-1845,354,908}, {500,601,702}, {43962,-23454,56291}},
+        {199, {-12000,25000,12434}, {65535,123,965434}, {1621,367,-3835}, {-11312,25111,14206}, {388114,73156,202269}}
+    };
+    context = "DOS fixed-point projectile displacement and velocity";
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        for (int axis = 0; axis < 3; ++axis) {
+            int32_t next;
+            int32_t delta = dos_projectile_axis(cases[i].velocity[axis], cases[i].acceleration[axis],
+                                               cases[i].tick, &next);
+            equal("endpoint", cases[i].initial[axis] + delta, cases[i].end[axis], 0);
+            equal("velocity", next, cases[i].end_velocity[axis], 0);
+        }
+    }
+}
+
+static void dos_projectile_birth(void)
+{
+    /* DOS 0x4ecb0 executed with this non-axial input, and original
+     * pool records from SPA3 designate a 660 cm radius for MLAS. */
+    const float from[3] = {25, 30, 40}, to[3] = {10025, 1230, -160};
+    msim *s = calloc(1, sizeof *s);
+    msim_shot shot = {0};
+    assert(s);
+    context = "DOS projectile launch";
+    dos_projectile_launch(s, &shot, 1, 280, from, to);
+    equal("Q16 x velocity", shot.vx * 65536, 17729320, 0);
+    equal("Q16 y velocity", shot.vy * 65536, 2127440, 0);
+    equal("Q16 z velocity", shot.vz * 65536, -354480, 0);
+    equal("laser forward x", shot.x, 1300, 0);
+    equal("laser forward y", shot.y, 183, 0);
+    equal("laser forward z", shot.z, 15, 0);
+    dos_projectile_launch(s, &shot, 8, 20, from, to);
+    equal("flamer stays at mount", shot.x, from[0], 0);
+    equal("flamer mount altitude", shot.y, from[1], 0);
+    free(s);
+}
+
+static void dos_projectile_slots(const char *archive_path)
+{
+    const float from[3] = {0, 10000, 0}, to[3] = {10000, 10000, 0};
+    const int old_dos = msim_dos_int;
+    char err[256];
+    prj_archive *archive = prj_open(archive_path, err, sizeof err);
+    msim *s = calloc(1, sizeof *s);
+    assert(archive && s);
+    msim_dos_int = 1;
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    assert(msim_init(s, archive, "SPA3SCN1", NULL, 0) == 0);
+    context = "DOS SPA3 BTHG pool recorded at 0x63f4c";
+    equal("bound slots", s->dos_shot_kind_count, 207, 0);
+    assert(spawn_shot_h(s, 56, -1, from, to, 0, -2));
+    assert(spawn_shot_h(s, 55, -1, from, to, 0, -2));
+    assert(spawn_shot_h(s, 56, -1, from, to, 0, -2));
+    equal("first slot is the later large laser", s->shots[0].dos_slot, 33, 0);
+    equal("later launch keeps serial", s->shots[0].id, 2, 0);
+    equal("first medium laser slot", s->shots[1].dos_slot, 44, 0);
+    equal("second medium laser slot", s->shots[2].dos_slot, 45, 0);
+    s->shots[1].life = 0;
+    s->fx_delta_ticks = 1;
+    projectiles_step(s, 1);
+    equal("slot released on expiration", s->shot_count, 2, 0);
+    equal("survivor advances on the same frame", s->shots[1].age, 1, 0);
+    assert(spawn_shot_h(s, 56, -1, from, to, 0, -2));
+    equal("reuse lowest free slot", s->shots[1].dos_slot, 44, 0);
+    equal("other shot stays in order", s->shots[2].dos_slot, 45, 0);
+    for (int i = 0; i < 9; i++) assert(spawn_shot_h(s, 56, -1, from, to, 0, -2));
+    equal("medium laser pool full", s->shot_count, 12, 0);
+    equal("full kind rejects next shot", spawn_shot_h(s, 56, -1, from, to, 0, -2) != NULL, 0, 0);
+    equal("other kind still fires", spawn_shot_h(s, 55, -1, from, to, 0, -2) != NULL, 1, 0);
+    equal("other kind owns next free slot", s->shots[1].dos_slot, 34, 0);
+    msim_free(s);
+    free(s);
+    prj_close(archive);
+    msim_dos_int = old_dos;
+    combat_set_weapon_timing(old_dos);
 }
 
 /* New terrain must compete with the existing object result by distance.
@@ -205,7 +323,7 @@ int main(int argc,char **argv)
 {
     int i;
     if(argc!=4){fprintf(stderr,"usage: %s DOS.PRJ DEDICATED.PRJ TITANIUM.PRJ\n",argv[0]);return 2;}
-    dp_clear_roots();original_consumers();mixed_objects();native_identity_controls();titanium_branch_consumers();
+    dp_clear_roots();original_consumers();dos_final_frame();dos_fixed_motion();dos_projectile_birth();dos_projectile_slots(argv[1]);mixed_objects();native_identity_controls();titanium_branch_consumers();
     for(i=1;i<argc;i++)retained_scene(argv[i],i-1);
     printf("SUMMARY {\"checks\":%d,\"failures\":%d,\"original_case_consumers\":%d,\"titanium_branch_consumers\":%d,\"combat_step_calls\":%d,\"archive_world_sweeps\":%d,\"archive_count\":3,\"mission_steps\":0}\n",checks,failures,original_rows,titanium_rows,consumer_steps,archive_sweeps);
     return failures?1:0;

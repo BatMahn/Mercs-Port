@@ -401,11 +401,15 @@ static void save_settings_fields(shell *s, unsigned changed)
         }
         current = *s->cfg;
     }
+    if (!portcfg_same_game(current.game, s->cfg->game)) {
 #define KEEP_PATH(k) memcpy(current.k, s->cfg->k, sizeof current.k)
-    KEEP_PATH(game); KEEP_PATH(install); KEEP_PATH(cd); KEEP_PATH(music);
-    KEEP_PATH(ultrasnd); KEEP_PATH(mt32); KEEP_PATH(models); KEEP_PATH(textures);
-    KEEP_PATH(skygnd); KEEP_PATH(skygnd_fog); KEEP_PATH(titanium);
+        KEEP_PATH(game); KEEP_PATH(install); KEEP_PATH(cd); KEEP_PATH(music);
+        KEEP_PATH(ultrasnd); KEEP_PATH(mt32); KEEP_PATH(models); KEEP_PATH(textures);
+        KEEP_PATH(skygnd); KEEP_PATH(skygnd_fog); KEEP_PATH(titanium);
+        KEEP_PATH(install_override);
 #undef KEEP_PATH
+        current.path_overrides = s->cfg->path_overrides;
+    }
     current.textures_ati = s->cfg->textures_ati;
     current.no3d = s->cfg->no3d;
     if (changed & SAVE_DISPLAY) { current.mode = s->cfg->mode; current.w = s->cfg->w; current.h = s->cfg->h; }

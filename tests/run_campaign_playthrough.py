@@ -1095,7 +1095,7 @@ class Pilot:
         if group_setup is not None:
             self.last_hold = list(group_setup['hold'])
             return group_setup
-        if s['now'] < s['online_at'] + 500:
+        if s['online_at'] is None or s['now'] < s['online_at'] + 500:
             return dict(frames=30, press=[], hold=[], mouse=(0, 0))
         pos = s['position']
         eye = s.get('weapon_eye', s['camera'])

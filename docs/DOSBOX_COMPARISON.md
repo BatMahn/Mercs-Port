@@ -62,14 +62,33 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
 
 **Fixed after comparison:**
 
+- **Original display modes.** The DOS look draws directly at 320 × 200 and uses the MCGA driver's 5:6 vertical
+  scale (0xd555). The fixed resolutions use the original camera's near plane, including 81 cm at 320 × 200
+  and 257 cm at 1024 × 768 in BET1. Mean playfield RGB error at 320 × 200 averaged 7.72 per channel across
+  BET1, MED1, TRA1 and SPA3 with the old scaled-down frame and 3.08 with direct rendering. TRA3's fourteen
+  sampled stars each cover the same single pixel as DOS at 320 × 200, 640 × 480 and 1024 × 768.
+- **DOS world model detail.** DOS divides the horizontal 16.16 focal length by display detail × 160
+  (0x4e460). At 1× zoom and high detail, BET1 reports scales of 65536, 131072 and 209715 at 320, 640
+  and 1024 pixels wide. The 320 × 200 pixel aspect affects vertical projection while the original detail
+  thresholds use the horizontal focal length.
+- **VGA radar.** The ellipse, cone, and blips share the MCGA pixel aspect. The ring keeps the mission's
+  palette color while the window animates during startup and shutdown. In BET1, all 201 sampled ring
+  pixels match DOS once the mech is online.
+- **Inset cameras and satellite map.** The original rear and down views derive the perspective focal length
+  and near plane from the inset width. The down view looks vertically from the chassis center, keeps the
+  torso heading, and fills its ground shadow with palette entry zero (0x50938). Mean RGB channel error
+  in the settled BET1 down-view crop fell from 49.18 to 4.96 at 640 × 480 and from 45.95 to 5.24 in VGA.
+  During a torso turn, the rear inset holds its orientation relative to the legs. The satellite view uses
+  the DOS vertical pixel scale. Mean channel error in the VGA satellite crop fell from 0.97 to 0.72.
 - **Camouflage and insignia by star.** A unit's star value (STAR +0) picks a camouflage set through the mission's
   CAMO chunks: player star 6 → set 3, lancemates 1 → set 4. The set remaps the even plate slots 0-0xa
   (MW2.EXE 0x62e74, 0x62bf6). The insignia uses slot 0x3f plus the star value. The port drew every unit with
   plate set 0. Checked by patching a copy of the PRJ: changing the player's STAR value in DOSBox changed its plates.
-- **Unit shadows.** These follow 0x509e8 → 0x50948 → 0x507b4. Polygons whose normal does not point down are
+- **Unit shadows.** These follow 0x509e4 → 0x50948 → 0x507b4. Polygons whose normal does not point down are
   dropped to the ground under the unit (+5, or 0 when the ground is 0). They are filled through LUMA row
-  `shadowtable` (7 on BET1). The port uses a multiply by that row's mean darkening (0.746 on BET1). The shape and
-  position match; DOS's shade is slightly greener.
+  `shadowtable` (7 on BET1). The port now counts the polygons covering each ground pixel and applies the palette
+  lookup once per hit. Across the 1,809 playfield pixels affected by the Shadows switch in paired BET1 DOSBox
+  captures, mean RGB error falls from 5.80 to 4.22 per channel.
 - **Radar nav blips.** The sprite table at 0xc9d14 has rows of 3 and is the same in MERCSW.DLL. Navs use row 4,
   RTGTNP / RRTGTNP (a diamond). The selected nav adds row 5 on top, RNP / RRNP; off the radar it uses row 6,
   RTGTOF. Pixel-identical at 1024 x 768, before and after `n`.
@@ -83,7 +102,6 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
   - The DOS levels now match per pixel across the BET1 mech. The remaining mismatches sit on stripe edges, where
     the texture sampling falls a texel off.
 - **Building window grid.** This was fixed by the x/z swap.
-- **Shadow tint.** The shadow now darkens each channel separately.
 - **Gouraud cockpits (2026-11-09).** Mercenaries' Gouraud fill (0x495d0, colour type 0x4000) draws a ramp-shade corner
   as the polygon's ramp + the corner's level, or ramp + 15 - level when the LUMA table is a fog table (its first byte
   not 0, 0x49d06 -> 0xb3f6c). The port had used MW2's ramp + intensity x level. Checked by patching a copy of the PRJ:
@@ -113,6 +131,11 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
 - **Flat polygons under point lights.** DOS calculates a single level from the face normal and the polygon's first
   corner (0x4fa4c → 0x4d20e). The renderer uses that corner and the integer cosine for both LITE and MLIT sources.
   A wall lit at its first corner takes palette entry 110 across the face for either source when the material starts at entry 96.
+- **Textured local lights.** DOS calculates one light direction from the first corner and uses it with each vertex
+  normal (0x4f855 → 0x4f97d). This keeps a face with parallel normals at one shade in the fixture. The LUT1 trace
+  contains seven simultaneously allocated projectile lights at mission tick 2678. The port now admits 32 light
+  sources per frame. DOS allocates 256 slots (0x4f374). In the captured scenes, the planet LITE position and ambient
+  level remain fixed through active projectile and impact lights. The DOS profile now keeps that planet light.
 - **The brightest texture shade.** The span's light pass (0x7bdcd) remaps texels through every LUMA row, including
   level 15. FOG.TBL and STANDARD.TBL both change texels in that row. In REC1's settled external view, the share of
   playfield pixels with a channel more than 32 levels off falls from 48.16% to 11.49%. REC2's near-matched
@@ -121,14 +144,27 @@ At 640 x 480 the HUD, cockpit outline, compass, weapon list, radar and skyline l
   color. Other indices use a palette ramp, shaded per corner and reversed on fog tables. The REC1 roof fixture
   now matches DOS palette entry 0x48 at (305, 330), up from 0x46. Mean playfield RGB error falls from 10.98 to
   7.48 for REC1 and from 15.33 to 14.18 for REC2 with the same captures and crop.
+- **REC1 and REC2 roof textures.** DOS material type 6 uses affine texture coordinates (0x49a2b → 0x7d7f0).
+  The screen clip and span walk now carry its 16.16 texture coordinates. In the settled 640 × 480 external
+  views, playfield mean channel error falls from 7.17 to 0.59 in REC1 and from 13.82 to 0.75 in REC2. In the
+  REC2 right roof crop it falls from 14.63 to 0.12, with 99.23 % of channel values matching DOS.
+- **BET3's horizon.** The backdrop draws its haze through row 240, inclusive, with a truncated 16.16 palette step
+  from its upper edge (0x4b4cc → 0x6e703). The port samples the same screen coordinates and dither phase. A
+  separate missing row at y=249 came from TL1PLAIN's shallow triangle. Its long edge now keeps its padding when
+  the vertex shader caps the corner expansion. In the 640 × 480 comparison, mean RGB error across rows 240–250
+  falls from 9.51 to 4.16 per channel.
+- **World face depth.** DOS sorts faces by their farthest corner (0x4b9b4). The depth test now uses that key across
+  the face in the DOS perspective view. In a settled MED1 capture, the mean RGB error across rows 31–447 falls
+  from 3.44 to 2.01 per channel. Polygons with equal keys can still draw in a different order.
+- **Shadows with Terrain Textures off.** In a BET1 DOSBox run with that setting off, the original still called the
+  shadow fill at 0x50938. The STANDARD table's BET1 shadow row (7) leaves flat ground index 0xd0 unchanged.
 
 **Still different (open):**
 
-1. **Shadow interior.** DOS remaps each pixel through the LUMA row, which flattens the ground texture. The port's
-   multiply keeps the texture's contrast.
-2. **Camo stripe edges.** DOS's texture spans are perspective-correct every 16 pixels and pick the nearest texel
-   (MW2.EXE 0x7b43e); the DOS look now walks them the same way. What remains is the external view's geometry,
-   about a pixel lower in the port than in DOSBox.
+1. **Shadow edges and order.** The original queues shadow packets (material 0x9xxx) alongside world polygons.
+   The port remaps the indexed ground and draws the scene over it. Original 2D span coverage also differs at a few edges.
+2. **Camo stripe edges.** DOS corrects perspective texture coordinates every 16 pixels and picks the nearest texel
+   (MW2.EXE 0x7b43e). The external view still places some edges about a pixel lower than DOSBox.
 
 ## 5. Full campaign sweep (v1.2.28, 2026-11-20)
 
@@ -222,12 +258,11 @@ differently.
 
 **Observations from the sweep:**
 
-1. **The end of a mission after the player dies.** DOS (MW2.EXE 0x57918, single player: 0xb5dfc = 0) puts
-   "Exiting Mission Area..." (0xa30cc) on the top bar as the mech goes up and leaves the sim 0x16c ticks (2.0 s)
-   later. Seen in DOU1 (killed by enemy fire) and GRA1 (Ctrl+Alt+X). The port's DOS end shows "Mission failed" and
-   "Press any key to exit..." and waits about 20 s. Its addresses (0x16e80, 0x9620c) are not in this MW2.EXE and
-   "Press any key to exit" is not among its strings; the port kept that end for a tester's reference picture. Left
-   as is until the reference picture's source is known.
+1. **The end of a mission (updated after the sweep).** The DOS profile shows "Exiting Mission Area..." and returns
+   after the clock passes the exit deadline of 364 ticks (2 s). A combat loss starts the exit immediately. A normal
+   ejection keeps the camera for 910 ticks (5 s) before handing off to the exit. With the player still active, the
+   first outcome queues its radio line as the objective resolves, and the exit waits for the radio. These timings
+   follow the original DOS manager at `0x57918`, ejection at `0x32e3a`, and outcome announcement at `0x1d334`.
 2. **BET4's skyline.** The original DOS path update (0x23306) puts BET4ARE2's rescue helicopter at
    (2200, 10000, -140000) cm at tick zero and moves it north, as the port does. The extra windows near the
    reticle came from the static S_1FYJGC tower, which sits entirely beyond the 1500 m view limit at the start.
@@ -252,8 +287,28 @@ differently.
    and another does not; DOU1 shows both sides dying at 11-13 s.
 6. **SOL1's hangar.** DOS shows red beam lines and a brighter red far hall at mission 10 s; the port shows few lines
    and a darker hall.
-7. **LUT1's skyline.** A building face behind the player is lit white in DOS and dark in the port.
+7. **LUT1's skyline.** The white facade in the external capture comes from eleven explosions within range
+   of the tower. Replaying the original light positions in the native view matches all 3,168 tested facade
+   pixels. The explosions can occur on different frames in ordinary runs.
 8. **OUT4's cockpit at 10 s** is lit bright in DOS (a glow ahead of the player) and dark in the port. A later
    stationary capture had no glow in either engine. The event that produced the light in the sweep is still open.
 
 The external camera beside rocks and buildings (REC1, REC2, SUR1) is the known issue in KNOWN_ISSUES.md.
+
+## 6. Combat and mission timing
+
+Paired replays use the retail DOS executable in DOSBox on OmarDell and the native DOS profile with the same Commando
+loadout, initial random seed and captured frame ticks. Some long replays disable player damage in both engines so the
+scripted objective remains observable while the player stays parked. Times below use the mission's 182 Hz clock.
+
+| Mission | Observed in both engines |
+| --- | --- |
+| SPA3 | Opening volley at tick 1838 and the first laser hit at tick 1882. The laser starts at (-8346, 1716, 20592) cm with the same fixed-point velocity. |
+| WOL1 | WOL1NUK1 activates at tick 25863 (142.105 s in the native clock) and WOL1NUK2 at tick 52254 (287.110 s). |
+| GRA1 | After ejection at tick 2029, the exit manager sees the camera signal on the next frame. Both runs flush radio at tick 3208 and return at tick 3311. |
+| BET4 | The original order is projectile collision, SAM controller, debris and smoke, moving helicopter, then objective evaluation. Six of seven controlled replays announce the helicopter's loss on the same tick in both engines. |
+| BIG1 | The scripted Atlas order is issued at tick 33128 in the tracked avoidance run. The Atlas's subsequent route and objective arrival still differ. |
+
+The scripted career regression walks both careers through settlement and ending states using controlled mission outcomes.
+The native WOL1 timers also fire on the first frame after 141 and 286 seconds in 15, 30, 60 and 120 fps runs
+starting from a zero clock.

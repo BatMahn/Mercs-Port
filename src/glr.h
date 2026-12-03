@@ -31,14 +31,15 @@
 
 typedef struct glr glr;
 
+enum { GLR_DOS_LOCAL_LIGHTS = 32 };
+
 typedef struct {
     float yaw, pitch;        /* degrees, orbit around the mech */
     float distance;          /* in mech radii; 0 = auto framing */
     float vfov;              /* vertical field of view, degrees */
     float light[3];
     float ambient;           /* 0-1 */
-    float dos_mlit[4][4];    /* DOS look: the mission's MLIT point lights (game x, y, z, box half size), dos_mlit_n of them -
-                              * 0 with Multiple Lights off (MW2.EXE 0x62ba9 -> 0x4f4fc; drawn 0x4fb3b) */
+    float dos_mlit[GLR_DOS_LOCAL_LIGHTS][4]; /* DOS point lights: game x, y, z, box half size */
     int   dos_mlit_n;
     int   point_light;       /* 1: the light sits at light_pos (a lit explosion, engine 0x10045d00) instead of shining along light */
     float light_pos[3];
@@ -72,6 +73,7 @@ typedef struct {
     int   dos_intensity;     /* Mercs DOS SKYGND globalintensity, 0..128; default 128 */
     int   dos_dir;
     float dos_band;          /* DOS haze band above the horizon (HRZM +4: pixels at 320 wide), 0 = none */
+    int   dos_resolution;    /* original video driver's width, or 0 for native-sized output */
     int   dos_sky_index, dos_ground_index; /* Mercs DOS backdrop: SKYM/default 0x60; ground 0xd0 or 0xdf from LUMA[0] */
     int   dos_sky_smooth;    /* the port's dos_shading=smooth: the Gouraud polygons' and the haze band's colours blended, not
                               * stepped and dithered (0 = original) */
@@ -226,7 +228,9 @@ void glr_set_camo_sets(glr *r, const int camo[8]);
  * not point down, its corners dropped to the ground (mech3d_part.casts / cast_y), filled through the LUMA row of the
  * mission's SKYGND.PAR shadowtable - drawn here as a multiply by `k` (R, G, B), that row's mean darkening of the ground's texels
  * per channel (k[0] 0: no shadows - the Shadows combat variable off, or not the DOS look) */
-void glr_set_dos_shadow(glr *r, const float k[3]);
+void glr_set_dos_shadow(glr *r, int row);
+/* Append a caster whose mesh is hidden in an auxiliary view. */
+void glr_add_dos_shadow_caster(glr *r, const mech3d_part *part, float ground_y);
 
 /* The rest of the Titanium models' look (call after glr_set_titanium, before glr_set_mech / glr_set_actors):
  * bank0 - its bank-0 bitmaps (texture indices below 0x100: the colour type 3 billboards' bitmap (w >> 4) & 0xff,
@@ -259,6 +263,7 @@ int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz);
  * 16.16 degrees) */
 int32_t glr_dos_sin(int32_t a);
 int32_t glr_dos_cos(int32_t a);
+int32_t glr_dos_pixel_aspect(int width);
 int32_t glr_dos_atan2(int32_t a, int32_t b);
 /* that frame's zoom (16.16) x half width (the view's +0x94) and the view's size */
 void glr_dos_view(const glr *r, uint32_t *zhw, int *w, int *h);

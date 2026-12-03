@@ -294,7 +294,7 @@ void sfx_destroy(sfx *s)
     free(s);
 }
 
-static void sfx_play_g(sfx *s, int index, float volume, float pan);
+static void sfx_play_g(sfx *s, int index, float volume, float pan, int sample_rate);
 static double s_delay;   /* the next sfx_play_g starts this many seconds late (sfx_play_at) */
 void sfx_set_gains(sfx *s, float effects, float voice)
 {
@@ -313,8 +313,12 @@ int sfx_voice_audible(sfx *s, int index)
     if (!c->data) c->len = sfx_decode(s->a, index, &c->data);
     return c->data && c->len > 0;
 }
-void sfx_play(sfx *s, int index, float volume, float pan) { if (s) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan); }
-void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = 1; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f); s->next_is_voice = 0; } }
+void sfx_play_rate(sfx *s, int index, float volume, float pan, int sample_rate)
+{
+    if (s && sample_rate > 0) sfx_play_g(s, index, volume * gain_of(s->gain_fx), pan, sample_rate);
+}
+void sfx_play(sfx *s, int index, float volume, float pan) { sfx_play_rate(s, index, volume, pan, 11025); }
+void sfx_play_voice(sfx *s, int index, float volume) { if (s) { s->next_is_voice = 1; sfx_play_g(s, index, volume * gain_of(s->gain_voice), 0.0f, 11025); s->next_is_voice = 0; } }
 double sfx_log_time = -1;   /* TEST ONLY (MERCS_SFX_LOG): the caller's clock (s) printed with each play */
 /* TEST ONLY (MERCS_SFX_SIMCLOCK=1): the voice channel counts as busy for each line's length on that clock (sfx_log_time),
  * not while the audio device plays it - headless runs go faster than real time, so voice order is checkable */
@@ -346,7 +350,7 @@ static int effect_channel(sfx *s, int priority, int speech)
     }
     return busy < 8 ? free_channel : steal;
 }
-static void sfx_play_g(sfx *s, int index, float volume, float pan)
+static void sfx_play_g(sfx *s, int index, float volume, float pan, int sample_rate)
 {
     clip *c;
     int k, best = 0;
@@ -372,8 +376,8 @@ static void sfx_play_g(sfx *s, int index, float volume, float pan)
     s->v[best].loop = 0;
     if (s->next_is_voice) sim_voice(c->len);   /* TEST ONLY */
     s->v[best].is_voice = s->next_is_voice; s->next_is_voice = 0;
-    s->v[best].pos = -s_delay * 11025.0;   /* the handle is taken now, the sample starts after the delay (0x100328e0 +0x3a8) */
-    s->v[best].step = 11025.0 / (double)s->rate;    /* engine rate: 11025 Hz */
+    s->v[best].pos = -s_delay * (double)sample_rate;   /* the handle is taken now, the sample starts after the delay */
+    s->v[best].step = (double)sample_rate / (double)s->rate;
     s->v[best].l = volume * (pan <= 0 ? 1.0f : 1.0f - pan);
     s->v[best].r = volume * (pan >= 0 ? 1.0f : 1.0f + pan);
     if (getenv("MERCS_SFX_LOG"))
@@ -433,16 +437,21 @@ static int positional_delay(int centimeters)
 { return (int)(((int64_t)centimeters * 360 + 32768) >> 16); }
 void sfx_play_at3(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half)
 {
+    sfx_play_at3_rate(s, index, dx, dy, dz, listener_yaw, half, 11025);
+}
+
+void sfx_play_at3_rate(sfx *s, int index, float dx, float dy, float dz, float listener_yaw, int half, int sample_rate)
+{
     float d3 = sqrtf(dx * dx + dy * dy + dz * dz);
     int centimeters, level, ticks, hz;
-    if (!s || !isfinite(d3) || d3 < 0 || d3 >= (float)INT_MAX) return;
+    if (!s || !isfinite(d3) || d3 < 0 || d3 >= (float)INT_MAX || sample_rate <= 0) return;
     centimeters = (int)d3;
     level = positional_level(centimeters, s->positional_range_m, half);
     if (level < 0) return;
     ticks = positional_delay(centimeters);
     hz = s->game_ticks_per_second == 181 ? 181 : 182;
     s_delay = ticks > hz / 30 ? (double)ticks / hz : 0.0;
-    sfx_play(s, index, SFX_VOL(level), sfx_pos_pan(dx, dz, listener_yaw));
+    sfx_play_g(s, index, SFX_VOL(level) * gain_of(s->gain_fx), sfx_pos_pan(dx, dz, listener_yaw), sample_rate);
     s_delay = 0;
 }
 
@@ -537,7 +546,7 @@ void sfx_stop_voice(sfx *s, int index)
     int k;
     if (!s) return;
     SDL_LockAudioStream(s->stream);
-    for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].is_voice && s->v[k].index == index) s->v[k].c = NULL;
+    for (k = 0; k < SFX_VOICES; k++) if (s->v[k].c && s->v[k].is_voice && (index < 0 || s->v[k].index == index)) s->v[k].c = NULL;
     SDL_UnlockAudioStream(s->stream);
     s_sim_voice_end = -1;   /* TEST ONLY clock */
 }

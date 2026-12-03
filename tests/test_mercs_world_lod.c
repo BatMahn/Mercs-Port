@@ -59,7 +59,7 @@ static void selectors(void)
     check(wtb_lod_select_q16(&model, 999999, 65536) == 0, "translated stream is not a distance chain");
 }
 
-static int upload(glr *r, int depth, int offaxis, unsigned char palette[256][3], texture **slots)
+static int upload(glr *r, int depth, int offaxis, unsigned char palette[256][3], texture **slots, int dos)
 {
     wtb_vertex vertices[4];
     wtb_poly polys[3];
@@ -84,7 +84,7 @@ static int upload(glr *r, int depth, int offaxis, unsigned char palette[256][3],
         for (j = 0; j < 4; j++) polys[i].idx[j] = (uint16_t)j;
     }
     part.model.objects = objects; part.model.object_count = 3;
-    part.ti = 1; part.objtype = 0x800;
+    part.ti = !dos; part.objtype = 0x800;
     part.has_rot = 1; part.rot[0] = part.rot[4] = part.rot[8] = 1;
     part.sphere_ok = 1; part.hull_center[0] = (float)offaxis;
     part.hull_center[2] = (float)depth; part.hull_radius = 100000;
@@ -127,7 +127,7 @@ int main(void)
         for (i = 0; i < (int)(sizeof depths / sizeof depths[0]); i++) {
             unsigned char pixel[4];
             int want = depths[i] >= 2000 * scale ? 2 : depths[i] >= 1000 * scale ? 1 : 0;
-            int ok = upload(r, depths[i], offaxis ? 100000 : 0, palette, slots) == 0;
+            int ok = upload(r, depths[i], offaxis ? 100000 : 0, palette, slots, 0) == 0;
             gpu_test_draw(r, &view, width, height);
             gpu_test_read_rgba(width/2, height/2, 1, 1, pixel);
             ok = ok && gpu_test_ok() && pixel[want] == 255 &&
@@ -135,6 +135,29 @@ int main(void)
             if (!ok) fprintf(stderr, "GPU mode%d detail%d %dx%d offaxis%d depth%d: %u,%u,%u expected level%d\n",
                              mode, detail, width, height, offaxis, depths[i], pixel[0], pixel[1], pixel[2], want);
             check(ok, "GPU one original level by axial depth / focal / detail");
+        }
+    }
+    /* The DOS VGA trace reports +0x94 = 160 << 16 and +0xb8 = 65536.
+     * The old vertical focal length applied the VGA pixel aspect to LOD. */
+    for (i = 0; i < 3; i++) { palette[1 + i][i] = 255; pixels[i] = 0xff000001u + (unsigned)i; }
+    glr_set_dos(r, palette, NULL);
+    view.ti_fog_vtx = 0;
+    view.dos_resolution = 320;
+    view.vfov = 73.7398f;
+    for (detail = 1; detail <= 2; detail++) {
+        view.lod_quality = detail;
+        for (i = 1; i <= 2; i++) for (int side = -1; side <= 0; side++) {
+            const int depth = 1000 * i / detail + side;
+            const int want = i + side;
+            unsigned char pixel[4];
+            int ok = upload(r, depth, 0, palette, slots, 1) == 0;
+            gpu_test_draw(r, &view, 320, 200);
+            gpu_test_read_rgba(160, 100, 1, 1, pixel);
+            ok = ok && gpu_test_ok() && pixel[want] == 255 &&
+                 pixel[(want + 1) % 3] == 0 && pixel[(want + 2) % 3] == 0;
+            if (!ok) fprintf(stderr, "DOS VGA LOD, detail %d, depth %d: %u,%u,%u expected level %d\n",
+                             detail, depth, pixel[0], pixel[1], pixel[2], want);
+            check(ok, "DOS VGA LOD uses original horizontal focal length");
         }
     }
     glr_destroy(r); rb_quit(); SDL_DestroyWindow(window); SDL_Quit();

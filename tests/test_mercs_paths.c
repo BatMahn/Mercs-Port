@@ -53,8 +53,28 @@ int main(int argc, char **argv)
     check(strcmp(portcfg_file(), cfg) == 0, "own configuration namespace");
     portcfg_defaults(&c);
     check(portcfg_resolve(&c, NULL, argv[1]) == 0 && portcfg_save(NULL, &c) == 0, "separate config written");
+    f = fopen(cfg, "ab");
+    if (!f || fprintf(f, "music=%s\ninstall=%s/custom-install\n", argv[4], argv[4]) < 0 ||
+        fclose(f) != 0) {
+        perror(cfg);
+        return 2;
+    }
     memset(&c, 0, sizeof c);
     check(portcfg_load(NULL, &c) == 0 && portcfg_is_game_dir(c.game), "separate config roundtrip");
+    check(portcfg_resolve(&c, NULL, argv[1]) == 0 && strcmp(c.music, argv[4]) == 0,
+          "explicitly reopening the same game retains its music override");
+#ifndef _WIN32
+    snprintf(target, sizeof target, "%s/game-alias", argv[4]);
+    check(symlink(c.game, target) == 0 && portcfg_same_game(c.game, target), "game folder aliases identify one game");
+    check(portcfg_resolve(&c, NULL, target) == 0 && strcmp(c.music, argv[4]) == 0,
+          "launching through a game folder alias retains its music override");
+#endif
+    /* The launcher selects the edition's writable install in memory. */
+    strcpy(c.install, "temporary-overlay-directory");
+    c.aa = 2;
+    check(portcfg_save(NULL, &c) == 0 && portcfg_load(NULL, &c) == 0 &&
+          c.aa == 2 && strcmp(c.music, argv[4]) == 0 && strstr(c.install, "/custom-install"),
+          "saving graphics options preserves explicit paths and omits the live overlay");
 
     snprintf(source, sizeof source, "%s/cd/SETTINGS.CFG", argv[4]);
     write_text(source, "original");
@@ -99,8 +119,8 @@ int main(int argc, char **argv)
             check(symlink(from, to) == 0, "mixed-case entry linked");
         }
         check(portcfg_is_game_dir(mixed), "mixed-case game folder accepted");
-        portcfg_defaults(&c);
         check(portcfg_resolve(&c, NULL, mixed) == 0, "mixed-case game folder resolves");
+        check(strcmp(c.music, argv[4]) != 0, "switching game folders re-resolves the music path");
         have = portcfg_edition(&c, PORTCFG_ED_DOS, models, tex, kind, sky, fog) == 0;
         check(have && strstr(models, "/CD/Mercs/") != NULL, "DOS archive found through CD/Mercs");
         dp_clear_roots(); setenv("MERCS_CD_DIR", c.cd, 1); setenv("MERCS_INSTALL_DIR", install, 1); dp_add_roots_from_env();

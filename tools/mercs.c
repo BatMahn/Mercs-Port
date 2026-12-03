@@ -80,6 +80,8 @@ static void clear_game_paths(portcfg *cfg)
     cfg->game[0] = cfg->install[0] = cfg->cd[0] = cfg->music[0] = 0;
     cfg->models[0] = cfg->textures[0] = cfg->skygnd[0] = cfg->skygnd_fog[0] = 0;
     cfg->titanium[0] = cfg->mt32[0] = cfg->ultrasnd[0] = 0;
+    cfg->path_overrides = 0;
+    cfg->install_override[0] = 0;
 }
 
 static int set_paths(const portcfg *cfg, const char *save, const char *edition,

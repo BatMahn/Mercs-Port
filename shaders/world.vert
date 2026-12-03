@@ -64,9 +64,11 @@ struct VertexOut {
   vec2 gs;
   vec2 uvl;
   int pstart;   /* DOS look: the polygon's first vertex + 1 (its triangles follow), 0 none */
+  uint lights;
 };
 VertexOut world_vertex(int vertex_id) {
   VertexOut result;
+  result.lights = 0u;
   vec3 a_pos = vec3(world_vtx[vertex_id * 25 + 0], world_vtx[vertex_id * 25 + 1], world_vtx[vertex_id * 25 + 2]);
   vec3 a_normal = vec3(world_vtx[vertex_id * 25 + 3], world_vtx[vertex_id * 25 + 4], world_vtx[vertex_id * 25 + 5]);
   vec2 a_uv = vec2(world_vtx[vertex_id * 25 + 6], world_vtx[vertex_id * 25 + 7]);
@@ -194,12 +196,19 @@ VertexOut world_vertex(int vertex_id) {
         bfl = 0x40000000 | (bs >= 0.0 ? 0x20000000 : 0);
       }
       float km = -1e9, nearest = 1e9;
+      uint candidates = first ? dos_active_lights() : 0u;
       for (k = 0; k < 16; k++) {
         int b = 3 * (t + k);
         for (c = 0; c < 3; c++) {
-          float depth = dos_camz(vec3(dos_float((b + c) * 13), dos_float((b + c) * 13 + 1), dos_float((b + c) * 13 + 2)));
+          vec3 w = vec3(dos_float((b + c) * 13), dos_float((b + c) * 13 + 1), dos_float((b + c) * 13 + 2));
+          float depth = dos_camz(w);
           km = max(km, depth);
           nearest = min(nearest, depth);
+          if (candidates != 0u) {
+            uint hits = dos_corner_lights(w, candidates);
+            result.lights |= hits;
+            candidates ^= hits;
+          }
         }
         if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { last = true; break; }
       }
@@ -208,10 +217,7 @@ VertexOut world_vertex(int vertex_id) {
       if (first && last && pit == 0 && result.bb == 0 && a_sphere.w > 0.0 &&
           u_far > 0.0 && nearest > u_far * 4.0)
         result.clip = vec4(2.0, 2.0, 2.0, 1.0);
-      /* the point lights whose box holds one of the polygon's corners (0x4f5f8), for its vertex levels and, in bits 24-27
-       * with 28 set, for the fragment stage */
-      if (first && u_dos_mlit_n > 0) g_dos_lmask = dos_poly_lmask(t);
-      result.dkey = km; result.pstart = (first && last ? 3 * t + 1 : 0) | bfl | (g_dos_lmask >= 0 ? 0x10000000 | (g_dos_lmask << 24) : 0);   /* (a polygon walked whole, its first to its last triangle) */
+      result.dkey = km; result.pstart = (first && last ? 3 * t + 1 : 0) | bfl;
     }
   }
 #endif
@@ -242,8 +248,15 @@ VertexOut world_vertex(int vertex_id) {
       float sg = area > 0.0 ? 1.0 : -1.0;
       vec2 n1 = length(e1) > 1e-4 ? sg * vec2(e1.y, -e1.x) / length(e1) : vec2(0.0), n2 = length(e2) > 1e-4 ? sg * vec2(e2.y, -e2.x) / length(e2) : vec2(0.0);
       vec2 m = n1 + n2; float d = 1.0 + dot(n1, n2);
-      vec2 off = d > 1e-3 ? 3.0 * m / d : 3.0 * m;
-      if (length(off) > 24.0) off = off / length(off) * 24.0;
+      vec2 off = d > 1e-3 ? 3.0 * m / d : vec2(0.0);
+      float reach = length(off);
+      if (d <= 1e-3 || reach > 24.0) {
+        if (reach > 24.0) off *= 24.0 / reach;
+        // Sharp tips can lose their padding along a long edge when the
+        // miter is limited. BET3's distant terrain then drops its bottom row.
+        vec2 outside = length(e1) > length(e2) ? n1 : n2;
+        off += outside * max(3.0 - dot(outside, off), 0.0);
+      }
       vec2 S = (B + off) / h;
       int t0 = 3 * (vertex_id / 3);
       vec3 P0 = vec3(world_vtx[t0 * 25], world_vtx[t0 * 25 + 1], world_vtx[t0 * 25 + 2]);
@@ -275,7 +288,7 @@ VertexOut world_vertex(int vertex_id) {
   result.tic = a_tic.rgb; result.ticm = int(a_tic.a + 0.5); result.gs = uvx; result.uvl = uvx;
 #if DOS_LOOK
   if (u_dos != 0 && result.ticm == 4) {   /* the vertex's own level (dos_vertex_level), interpolated over the polygon */
-    float lv = dos_dnib(dos_vertex_level(p, a_tic.rgb, floor(a_color.b + 0.5)), result.dnib);
+    float lv = dos_dnib(dos_vertex_level(p, a_tic.rgb, floor(a_color.b + 0.5), result.pstart, result.lights), result.dnib);
     /* interpolated in screen space, as the original's spans (v_gs: noperspective) - a huge polygon's corner made on the
      * near plane (0x4cd65) projects far off the screen, so the far corners' levels hold across what is seen (BET2's
      * TL1PLAIN black at night in DOSBox, as its far corners) */
@@ -312,6 +325,18 @@ void output_vertex(VertexOut value) {
   v_gs = value.gs;
   v_uvl = value.uvl;
   v_pstart = value.pstart;
+  v_lights = value.lights;
+#if DOS_LOOK
+  // The DOS world queue (MW2.EXE 0x4b9b4) draws from far to near by the
+  // polygon's farthest corner. Keep that depth constant across the face.
+  if (u_dos != 0 && u_satellite == 0 && u_dos_ortho == 0 && value.pit == 0 && value.bb == 0 &&
+      (value.pstart & 0x00ffffff) != 0 && value.dkey >= float(max(u_dos_near, 1)) &&
+      value.clip.w > 1.0) {
+    float depth = u_depth_remap.x + u_depth_remap.y / value.dkey;
+    gl_Position.z = (depth * 0.5 + 0.5) * gl_Position.w;
+    return;
+  }
+#endif
   // Preserve GL's division/multiply rounding while changing the clip depth range.
   // A corner exactly on the eye plane still needs native homogeneous clipping.
   // Dividing by its zero w would turn the whole primitive into NaNs; only that
@@ -346,12 +371,13 @@ VertexOut clipped_vertex(VertexOut a, VertexOut b, VertexOut c, vec3 weight, boo
   result.gs = screen_weight.x * a.gs + screen_weight.y * b.gs + screen_weight.z * c.gs;
   result.uvl = screen_weight.x * a.uvl + screen_weight.y * b.uvl + screen_weight.z * c.uvl;
   result.pstart = a.pstart;
+  result.lights = a.lights;
   result.tivf = ti_vertex_fog(result.viewpos, result.world) * result.clip.w;
 #if DOS_LOOK
   if (u_dos != 0 && result.ticm == 4 && boundary) {
     /* a corner made on the near plane (MW2.EXE 0x4cd65: position and vertex normal interpolated along the edge) is lit
      * at its own depth and normal (0x4f6c8), not given its corners' interpolated level */
-    float lv = dos_dnib(dos_vertex_level(result.world, result.tic, floor(result.color.b + 0.5)), result.dnib);
+    float lv = dos_dnib(dos_vertex_level(result.world, result.tic, floor(result.color.b + 0.5), result.pstart, result.lights), result.dnib);
     result.gs = int(a.color.r + 0.5) == 3 ? vec2(0.0, result.uv.y + result.uv.x * dos_gouraud_level(lv)) : vec2(lv, 0.0);
   }
 #endif

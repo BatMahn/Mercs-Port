@@ -1,5 +1,27 @@
 # Mercenaries development history
 
+## v1.2.44 — DOS combat and rendering parity — 2026-12-02
+
+- The DOS simulation uses the original shared random table for the traced combat events. AI startup, weapon
+  retries, projectile impacts, aircraft motion and objective checks follow the DOS mission clock. SPA3's opening
+  volley and first laser hit match the recorded ticks. Six of seven BET4 replays match the helicopter-loss tick.
+- The DOS look draws directly at 320 × 200. Fixed display modes use their original near planes, and the radar,
+  satellite map and inset cameras use the original pixel aspect and focal lengths. Sampled TRA3 stars match
+  their DOS pixel positions at all three fixed resolutions. The down view keeps the player's ground shadow
+  while hiding the mech itself.
+- Hidden and empty cockpit views skip their actor uploads. The BET1 weapon view with no missile in flight
+  uses about 53% less GPU upload data in the sampled frames.
+- Restored affine roof textures in REC1 and REC2, palette-based ground shadows, and the original DOS lighting
+  direction for overlapping local lights. Corrected the last BET3 haze row and the edges of shallow terrain
+  polygons. Perspective textures now keep stepping across spans wider than 1,024 pixels.
+- Joysticks can connect or disconnect during a mission. Reopening the same game folder preserves configured data
+  and music paths. A missing requested CD track stops playback of the previous one. The CD emulator rejects
+  track layouts that exceed its packed address range.
+- If a GPU cannot allocate the requested multisampling attachments, the renderer tries fewer samples. The mission
+  resumes drawing when a temporarily unavailable drawable returns. The mission log records GPU initialization
+  and names the shader pipeline under construction. Direct3D 12 under Wine now builds the DOS world pipeline
+  and draws the clipped polygons in the REC1 and LUT1 regression captures.
+
 ## v1.2.43 — DOS aim timing and terrain lighting — 2026-12-02
 
 - DOS player and AI torso and pitch servos use the previous frame's demand and fixed-point timing. All 17 sampled

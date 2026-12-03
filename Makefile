@@ -281,7 +281,7 @@ test_mercs_map: tests/test_mercs_map.c src/mercsmap.h tests/fixtures/controls-co
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@
 
 test_mercs_ortho: tests/test_mercs_ortho.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_map_render: tests/test_mercs_map_render.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
@@ -297,7 +297,7 @@ test_mercs_ai_trait: tests/test_mercs_ai_trait.c src/ai.c src/prj.c src/datapath
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/ai.c,$(filter %.c,$^)) -o $@ -lm
 
 # Includes msim.c to observe actual mission-to-AI view transport.
-test_mercs_ai_transport: tests/test_mercs_ai_transport.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/ai-validation/mercs_ai_transport_cases.h $(HDRS)
+test_mercs_ai_transport: tests/test_mercs_ai_transport.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/ai-validation/mercs_ai_transport_cases.h $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/msim.c,$(filter %.c,$^)) -o $@ -lm
 
 test_mercs_prj_checksum: tests/test_mercs_prj_checksum.c src/prj.c src/mek.c src/datapath.c $(HDRS)
@@ -319,16 +319,16 @@ test_mercs_audio: tests/test_mercs_audio.c tests/fixtures/mercs_audio_pan_origin
 test_mercs_voice_audio: tests/test_mercs_voice_audio.c src/sfx.c src/prj.c src/datapath.c src/bwdplace.c src/bwd.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(SDL3_CFLAGS) $(filter-out src/sfx.c,$(filter %.c,$^)) -o $@ $(SDL3_LIBS) -lm
 
-test_mercs_voice: tests/test_mercs_voice.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
+test_mercs_voice: tests/test_mercs_voice.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/msim.c,$(filter %.c,$^)) -o $@ -lm
 
-test_mercs_ground: tests/test_mercs_ground.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/pose-contact/original-contact.h $(HDRS)
+test_mercs_ground: tests/test_mercs_ground.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/pose-contact/original-contact.h $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
-test_mercs_playthrough_geometry: tests/test_mercs_playthrough_geometry.c tests/mercs_playthrough_geometry.c tests/mercs_playthrough_geometry.h src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
+test_mercs_playthrough_geometry: tests/test_mercs_playthrough_geometry.c tests/mercs_playthrough_geometry.c tests/mercs_playthrough_geometry.h src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/msim.c tests/mercs_playthrough_geometry.c,$(filter %.c,$^)) -o $@ -lm
 
-test_mercs_quadtree: tests/test_mercs_quadtree.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/quadtree-integer-domain/original-quadtree.h $(HDRS)
+test_mercs_quadtree: tests/test_mercs_quadtree.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/quadtree-integer-domain/original-quadtree.h $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/msim.c,$(filter %.c,$^)) -o $@ -lm
 
 test_mercs_particles: tests/test_mercs_particles.c src/mercsparticles.c src/mercsparticles.h tests/fixtures/particles/original-particles.h
@@ -350,25 +350,25 @@ test_mercs_cockpit_motion: tests/test_mercs_cockpit_motion.c src/mercscockpit.c 
 	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@ -lm
 
 test_mercs_cockpit_motion_render: tests/test_mercs_cockpit_motion_render.c src/glr.c src/mercsground.c src/mercscockpit.c src/mech3d.c src/anim.c src/wtb.c src/bwd.c src/bwdplace.c src/mek.c src/prj.c src/datapath.c $(WINSRC) $(HDRS) $(RB_SRC) tests/gpu_test.h | check-sdl3
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_cockpit_render: tests/test_mercs_cockpit_render.c tests/mercs_cockpit_shading_fixtures.h src/glr.c src/mercsground.c src/wtb.c src/skygnd.c src/mercscockpit.c src/mech3d.c src/anim.c src/bwd.c src/bwdplace.c src/mek.c src/prj.c src/datapath.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
 
 test_mercs_cockpit_depth: tests/test_mercs_cockpit_depth.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_palette_render: tests/test_mercs_palette_render.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
 
 test_mercs_world_render: tests/test_mercs_world_render.c src/glr.c src/mercsground.c src/prj.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
-	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_world_lod: tests/test_mercs_world_lod.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
-	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_ground_render: tests/test_mercs_ground_render.c tests/mercs_ground_original.h src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
-	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
+	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm $(WINLIBS)
 
 test_mercs_texture_filter: tests/test_mercs_texture_filter.c src/glr.c src/mercsground.c src/wtb.c $(WINSRC) $(HDRS) $(RB_SRC)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(MERCS_SDL_CFLAGS) $(filter %.c,$^) -o $@ $(SDL3_LIBS) -lm
@@ -423,13 +423,13 @@ test_mercs_palette_frontend: tests/test_mercs_palette_frontend.c tests/palette_n
 # their production implementation; avoid duplicate hud/msim compilation.
 MERCS_ACCEL_PALETTE_FIXTURE = tests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-native/accelerated-palette-fixtures.h
 test_mercs_accelerated_palette_frontend: tests/hud_backend_fixture.h tests/test_mercs_accelerated_palette_frontend.c tests/accelerated_palette_hud_fixture.c tests/palette_native_fixture.c tests/test_mercs_mission_dispatch.c tools/glview.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio.o $(RENDER_SRC) $(WINSRC) $(HDRS) $(MERCS_ACCEL_PALETTE_FIXTURE) tests/fixtures/mission-order-dispatch/original/mission-order-fixtures.h
-	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -I. -Itests -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/hud.c tools/glview.c tests/test_mercs_mission_dispatch.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
+	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -I. -Itests -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/mercsparticles.c src/hud.c tools/glview.c tests/test_mercs_mission_dispatch.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
 
 
 # Actual cached SHP palette and deferred-upload gate.
 MERCS_ACCEL_SHP_FIXTURE = tests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-shp-native/accelerated-shp-fixtures.h
 test_mercs_accelerated_shp_palette: tests/hud_backend_fixture.h tests/test_mercs_accelerated_shp_palette.c tests/accelerated_shp_hud_fixture.c tests/palette_native_fixture.c tests/test_mercs_mission_dispatch.c tools/glview.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio.o $(RENDER_SRC) $(WINSRC) $(HDRS) $(MERCS_ACCEL_SHP_FIXTURE) tests/fixtures/mission-order-dispatch/original/mission-order-fixtures.h
-	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -DMERCS_SHP_DEFERRED=1 -I. -Itests -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-shp-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/hud.c tools/glview.c tests/test_mercs_mission_dispatch.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
+	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -DMERCS_SHP_DEFERRED=1 -I. -Itests -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-shp-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/mercsparticles.c src/hud.c tools/glview.c tests/test_mercs_mission_dispatch.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
 
 
 
@@ -437,12 +437,12 @@ test_mercs_accelerated_shp_palette: tests/hud_backend_fixture.h tests/test_mercs
 # Fixture translation units include glview/glr/msim; each is compiled once.
 MERCS_DEDICATED_PARTICLE_FIXTURE = tests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-particle-native/dedicated-particle-fixtures.h
 test_mercs_dedicated_particle_palette: tests/test_mercs_dedicated_particle_palette.c tests/dedicated_particle_renderer_fixture.c tests/dedicated_particle_sim_fixture.c tools/glview.c src/sfx.c src/portcfg.c src/cdaudio.c build/miniaudio.o $(RENDER_SRC) $(WINSRC) $(HDRS) $(MERCS_DEDICATED_PARTICLE_FIXTURE)
-	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -I. -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-particle-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/glr.c tools/glview.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
+	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -I. -Isrc -Ithird_party -Itests/fixtures/mission-order-dispatch/nuclear-palette/accelerated-particle-native $(MERCS_SDL_CFLAGS) $(filter-out src/msim.c src/mercsparticles.c src/glr.c tools/glview.c,$(filter %.c %.o,$^)) -o $@ $(SDL3_LIBS) $(LDLIBS) $(DLLIB) $(WINLIBS)
 
-test_mercs_fx_area: tests/test_mercs_fx_area.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/result-audit/original-fx-area-fixtures.h tests/fixtures/result-audit/original-fx-lifecycle.h tests/fixtures/combat-completion/original-wreck.h $(HDRS)
+test_mercs_fx_area: tests/test_mercs_fx_area.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c tests/fixtures/result-audit/original-fx-area-fixtures.h tests/fixtures/result-audit/original-fx-lifecycle.h tests/fixtures/combat-completion/original-wreck.h $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter-out src/msim.c,$(filter %.c,$^)) -o $@ -lm
 
-MERCS_COMBAT_TEST_SRC = src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c
+MERCS_COMBAT_TEST_SRC = src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c
 # Projectile-only terrain collision and original-derived fallback consumers.
 test_mercs_projectile_terrain: tests/test_mercs_projectile_terrain.c tests/fixtures/projectile-terrain/native/original-projectile-terrain-fixtures.h tests/fixtures/projectile-terrain/native/original-titanium-fallback-fixtures.h tests/fixtures/projectile-terrain/native/retained-sol3-path-fixtures.h $(MERCS_COMBAT_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Werror=implicit-function-declaration -Isrc -Itests/fixtures/projectile-terrain/native -o $@ tests/test_mercs_projectile_terrain.c $(filter-out src/msim.c,$(MERCS_COMBAT_TEST_SRC)) -lm
@@ -511,10 +511,10 @@ test_mercs_ammo_capacity: tests/test_mercs_ammo_capacity.c $(MERCS_SHELL_DATA_SR
 test_mercs_shell_data: tests/test_mercs_shell_data.c tests/mercs_career_original_fixtures.h $(MERCS_SHELL_DATA_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
-test_mercs_shell_sim: tests/test_mercs_shell_sim.c $(MERCS_SHELL_DATA_SRC) src/msim.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mech3d.c src/wtb.c $(HDRS)
+test_mercs_shell_sim: tests/test_mercs_shell_sim.c $(MERCS_SHELL_DATA_SRC) src/msim.c src/mercsparticles.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mech3d.c src/wtb.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
-MERCS_RETURN_TEST_SRC = src/mercsmissionreturn.c src/mercsreturn.c src/mercsexchange.c src/mercsbridge.c src/mercssalvage_file.c $(MERCS_SHELL_DATA_SRC) src/msim.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mech3d.c src/wtb.c
+MERCS_RETURN_TEST_SRC = src/mercsmissionreturn.c src/mercsreturn.c src/mercsexchange.c src/mercsbridge.c src/mercssalvage_file.c $(MERCS_SHELL_DATA_SRC) src/msim.c src/mercsparticles.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mech3d.c src/wtb.c
 
 test_mercs_statistics: tests/test_mercs_statistics.c tests/fixtures/result-audit/statistics_original_fixtures.h $(MERCS_RETURN_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
@@ -538,7 +538,7 @@ test_mercs_fixed_player: tests/test_mercs_fixed_player.c $(MERCS_RETURN_TEST_SRC
 test_mercs_video: tests/test_mercs_video.c src/vidfx.c src/smk.c src/portcfg.c src/prj.c src/mercsvideo.c src/mercsviewport.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -DSDL_MAIN_HANDLED -Isrc $(MERCS_SDL_CFLAGS) $(filter-out src/mercsvideo.c,$(filter %.c,$^)) -o $@ $(SDL3_LIBS) -lm
 
-missionsim: tools/missionsim.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
+missionsim: tools/missionsim.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 
 glshot: tools/glshot.c $(RENDER_SRC) $(HDRS) | check-sdl3
@@ -623,15 +623,16 @@ MERCS_TEST_BIN += test_mercs_world_paths
 GAME ?= ../game-data/Mercs-game
 MW2_REFERENCE ?= ../reference-game-data/MW2-game
 GBL_REFERENCE ?= ../reference-game-data/GBL-game
-# CI (no game data): compile every check program; running them needs the original game (make check GAME=...)
-test-bins: $(MERCS_TEST_BIN) $(MERCS_SHELL_TEST_BIN)
-.PHONY: test-bins
-
 check: mercs $(MERCS_TEST_BIN)
 	python3 tests/run_mercs_checks.py --game "$(GAME)" --mw2 "$(MW2_REFERENCE)" --gbl "$(GBL_REFERENCE)" $(CHECK_ARGS)
 
 MERCS_SHELL_TEST_BIN = test_mercs_shell_data test_mercs_shell_sim test_mercs_video test_mercs_text test_mercs_campaign test_mercs_campaign_tail test_mercs_save test_mercs_debrief test_mercs_debrief_view test_mercs_debrief_assets test_mercs_repair test_mercs_repair_view test_mercs_statistics test_mercs_frontend test_mercs_startup test_mercs_viewport test_mercs_art test_mercs_shell_audio test_mercs_dialog test_mercs_gamemenu test_mercs_panels test_mercs_shell_interaction test_mercs_combat_variables test_mercs_controls_view
 MERCS_SHELL_TEST_BIN += test_mercs_economy test_mercs_mechlab test_mercs_interchange test_mercs_interchange_ui test_mercs_scores test_mercs_aerotech test_mercs_economy_original
+
+# CI (no game data): compile every check program; running them needs the original game (make check GAME=...)
+test-bins: $(MERCS_TEST_BIN) $(MERCS_SHELL_TEST_BIN)
+.PHONY: test-bins
+
 check-shell: mercs $(MERCS_SHELL_TEST_BIN)
 	python3 tests/run_mercs_shell_checks.py --game "$(GAME)" $(SHELL_CHECK_ARGS)
 
@@ -662,7 +663,7 @@ dist:
 
 # The objective sweep: every mission run headless by a perfect player (tools/sweep_objectives.c).
 # make sweep MW2=/path/to/install   (SWEEP_ARGS="-v CYANSCN1" for one scene, verbose)
-SWEEP_SRC = tools/sweep_objectives.c src/lance.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c
+SWEEP_SRC = tools/sweep_objectives.c src/lance.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c
 sweep_objectives: $(SWEEP_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(SWEEP_SRC) -o $@ -lm
 sweep_objectives_asan: $(SWEEP_SRC) $(HDRS)
@@ -672,7 +673,7 @@ sweep: sweep_objectives
 .PHONY: sweep
 
 # walking sweep (tests only): tools/sweep_walk.py drives glview (MW2_WALK_TRACE hooks); sweep_ai reports stuck AI mechs
-sweep_ai: tools/sweep_ai.c src/msim.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
+sweep_ai: tools/sweep_ai.c src/msim.c src/mercsparticles.c src/mercsresult.c src/fx.c src/ai.c src/combat.c src/mtbl.c src/anim.c src/mek.c src/mech3d.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c $(HDRS)
 	$(CC) $(CFLAGS) -Wno-conversion -Isrc $(filter %.c,$^) -o $@ -lm
 sweep-walk: glview sweep_ai
 	python3 tools/sweep_walk.py -o /tmp/walk $(WALK_ARGS)

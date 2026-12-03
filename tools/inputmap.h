@@ -42,8 +42,33 @@ typedef struct { int sign, device, code; } im_cond;   /* device 0 keyboard (code
  * moved 1 unit a mickey and stopped at its edges; an axis reads ((2 pos - 1024) << 16) / 1024 (0x10350). Kept here as
  * the offset from the centre, -512..511; one SDL relative-motion unit is taken as one mickey (port).
  * SDL 3 reports fractional motion, so retain it until the original control conversion. */
-typedef struct { SDL_Joystick *joy; Uint32 mouse_buttons; float mouse_x, mouse_y; } im_devstate;
+typedef struct {
+    SDL_Joystick *joy;
+    float stick_value[8];
+    Uint64 stick_last[8], stick_elapsed[8];
+    Uint32 mouse_buttons;
+    float mouse_x, mouse_y;
+} im_devstate;
 static im_devstate g_im_dev;
+
+static inline void im_poll_joystick(void)
+{
+    if (!SDL_WasInit(SDL_INIT_JOYSTICK)) return;
+    if (g_im_dev.joy) {
+        if (SDL_JoystickConnected(g_im_dev.joy)) return;
+        SDL_CloseJoystick(g_im_dev.joy);
+        g_im_dev.joy = NULL;
+    }
+    if (!SDL_HasJoystick()) return;
+
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    if (!ids) return;
+    for (int i = 0; i < count && !g_im_dev.joy; i++)
+        g_im_dev.joy = SDL_OpenJoystick(ids[i]);
+    SDL_free(ids);
+    if (g_im_dev.joy) memset(g_im_dev.stick_last, 0, sizeof g_im_dev.stick_last);
+}
 #define IM_MAX_COND 8   /* conditions in a block: the sim takes 8 (0x47ed0, "chord too big" past them) */
 typedef struct { char name[40]; int ncond; im_cond c[IM_MAX_COND]; } im_rule;
 typedef struct { char action[40]; unsigned char command_id; SDL_Keycode key; int ctrl, alt, shift; } im_bind;
@@ -626,8 +651,6 @@ static int im_action_held(const inputmap *m, const char *action, const bool *ks)
  * the next 1/32 (>> 11, + 1, << 11), and each read is smoothed: (2 x the last + the new) / 3 (at the 30 fps reference) */
 static float im_stick_shape(int ax, float v)
 {
-    static float sm[8];
-    static Uint64 last[8];
     float dz = ax == 2 ? 0.2f : 0.125f, a = v < 0 ? -v : v, y;
     Uint64 now = SDL_GetTicks();
     int k = ax & 7;
@@ -645,14 +668,17 @@ static float im_stick_shape(int ax, float v)
         if (y > 0) { y = (float)((int)(y * 32.0f) + 1) / 32.0f; if (y > 1) y = 1; }
         if (v < 0) y = -y;
     }
-    {   /* (2 x last + new) / 3 for each 1/30 s frame passed */
-        static Uint64 acc[8];
-        int n;
-        if (!last[k] || now - last[k] > 1000) { sm[k] = y; acc[k] = 0; last[k] = now; return y; }
-        acc[k] += (now - last[k]) * 30u; last[k] = now;
-        for (n = 0; acc[k] >= 1000u && n < 30; n++) { acc[k] -= 1000u; sm[k] = (2.0f * sm[k] + y) / 3.0f; }
+    /* (2 x last + new) / 3 for each 1/30 s frame passed. */
+    Uint64 *last = &g_im_dev.stick_last[k], *elapsed = &g_im_dev.stick_elapsed[k];
+    float *value = &g_im_dev.stick_value[k];
+    if (!*last || now - *last > 1000) { *value = y; *elapsed = 0; *last = now; return y; }
+    *elapsed += (now - *last) * 30u;
+    *last = now;
+    for (int n = 0; *elapsed >= 1000u && n < 30; n++) {
+        *elapsed -= 1000u;
+        *value = (2.0f * *value + y) / 3.0f;
     }
-    return sm[k];
+    return *value;
 }
 
 static float im_cond_axis(const im_cond *c)
@@ -695,12 +721,17 @@ static float im_axis(const inputmap *m, const char *control, const bool *ks, int
     int i, k;
     float v = 0;
     if (present) *present = 0;
+    int axes = device == 2 ? 2 :
+               device == 1 && g_im_dev.joy ? SDL_GetNumJoystickAxes(g_im_dev.joy) : 0;
+    if (axes <= 0) return 0;
     for (i = 0; i < m->nrules; i++) {
         const im_rule *r = &m->rules[i];
         int ok = 1, axis = -1;
         if (strcmp(r->name, control) != 0) continue;
         for (k = 0; k < r->ncond; k++) {
-            if (r->c[k].device != 0 && r->c[k].code >= 100 && r->c[k].code < 200) { if (r->c[k].device == device) axis = k; }
+            if (r->c[k].device != 0 && r->c[k].code >= 100 && r->c[k].code < 200) {
+                if (r->c[k].device == device && r->c[k].code - 100 < axes) axis = k;
+            }
             else if (!im_cond_held(&r->c[k], ks)) ok = 0;
         }
         if (axis < 0) continue;

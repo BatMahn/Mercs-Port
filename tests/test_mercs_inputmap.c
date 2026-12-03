@@ -16,6 +16,71 @@ static unsigned command(const inputmap *m, const char *name)
     return 0;
 }
 
+static void joystick_hotplug(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    const im_cond axis = {.sign = 1, .device = 1, .code = 100};
+    const im_cond trigger = {.sign = 1, .device = 1, .code = 0};
+    const inputmap throttle = {.nrules = 1, .rules = {{.name = "throttle", .ncond = 1,
+                                                      .c = {{.sign = 1, .device = 1, .code = 103}}}}};
+    bool keys[SDL_SCANCODE_COUNT] = {0};
+    SDL_JoystickID first = 0, second = 0;
+    int present = -1;
+
+    SDL_SetMainReady();
+    if (!SDL_Init(SDL_INIT_JOYSTICK)) {
+        fprintf(stderr, "SDL joystick test: %s\n", SDL_GetError());
+        failures++;
+        return;
+    }
+    if (SDL_HasJoystick()) {
+        fprintf(stderr, "SDL joystick hotplug fixture skipped with a real joystick connected\n");
+        goto done;
+    }
+
+    im_poll_joystick();
+    CHECK(g_im_dev.joy == NULL);
+    CHECK(im_axis(&throttle, "throttle", keys, 1, &present) == 0.0f && present == 0);
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+    desc.naxes = 4;
+    desc.nbuttons = 1;
+    first = SDL_AttachVirtualJoystick(&desc);
+    CHECK(first != 0);
+    im_poll_joystick();
+    if (!g_im_dev.joy) { CHECK(g_im_dev.joy); goto done; }
+    CHECK(SDL_GetJoystickID(g_im_dev.joy) == first);
+    CHECK(SDL_SetJoystickVirtualAxis(g_im_dev.joy, 0, 32767));
+    CHECK(SDL_SetJoystickVirtualAxis(g_im_dev.joy, 3, 32767));
+    CHECK(SDL_SetJoystickVirtualButton(g_im_dev.joy, 0, true));
+    SDL_UpdateJoysticks();
+    CHECK(im_cond_axis(&axis) == 1.0f && im_cond_held(&trigger, keys));
+    CHECK(im_axis(&throttle, "throttle", keys, 1, &present) == 1.0f && present == 2);
+
+    desc.naxes = 1;
+    second = SDL_AttachVirtualJoystick(&desc);
+    CHECK(second != 0);
+    im_poll_joystick();
+    CHECK(SDL_GetJoystickID(g_im_dev.joy) == first);
+    CHECK(SDL_DetachVirtualJoystick(first));
+    first = 0;
+    im_poll_joystick();
+    if (!g_im_dev.joy) { CHECK(g_im_dev.joy); goto done; }
+    CHECK(SDL_GetJoystickID(g_im_dev.joy) == second);
+    CHECK(im_cond_axis(&axis) == 0.0f && !im_cond_held(&trigger, keys));
+    CHECK(im_axis(&throttle, "throttle", keys, 1, &present) == 0.0f && present == 0);
+    CHECK(SDL_DetachVirtualJoystick(second));
+    second = 0;
+    im_poll_joystick();
+    CHECK(g_im_dev.joy == NULL);
+
+done:
+    if (g_im_dev.joy) { SDL_CloseJoystick(g_im_dev.joy); g_im_dev.joy = NULL; }
+    if (first) SDL_DetachVirtualJoystick(first);
+    if (second) SDL_DetachVirtualJoystick(second);
+    SDL_Quit();
+}
+
 int main(int argc, char **argv)
 {
     inputmap m, bad;
@@ -80,6 +145,7 @@ int main(int argc, char **argv)
         CHECK(!im_action(&bad, "STARMATE_MENU", SDLK_Q, SDL_KMOD_LCTRL));
         CHECK(!im_action(&bad, "PAUSE_GAME", SDLK_PAUSE, 0));
     }
+    joystick_hotplug();
     printf("Mercs input: %d bindings, %d control rules; %s\n",
            m.nbinds, m.nrules, failures ? "FAILED" : "passed");
     return failures != 0;

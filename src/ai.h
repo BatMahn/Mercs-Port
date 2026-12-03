@@ -46,6 +46,18 @@
 
 #include "prj.h"
 
+typedef struct {
+    uint16_t values[127];
+    int16_t gaussian[127];
+    unsigned index;
+    unsigned gaussian_index;
+    int seeded;
+} ai_dos_rng;
+
+void ai_dos_rng_seed(ai_dos_rng *rng, uint32_t seed);
+unsigned ai_dos_rng_roll(ai_dos_rng *rng, unsigned bound);
+int32_t ai_dos_rng_gaussian(ai_dos_rng *rng);
+
 enum { AI_IDLE = 0, AI_AVOID, AI_TARGET, AI_ATTACK, AI_FLEE, AI_FOLLOW, AI_RECON, AI_PATROL, AI_GODIRECT,
        AI_REST = 10, AI_SHUTDOWN = 11, AI_DEAD = 12 };
 
@@ -97,6 +109,7 @@ typedef struct {
     float enemy_height;      /* target's height, cm (for "target above me", 0x10020090) */
     int   pilot_level;       /* Mercs GPS level 1..6 (DOS +0x185); legacy manoeuvre comparisons below */
     int   unit_class;        /* original unit +0: class 1 is required by the charge-permission flag */
+    float dos_standoff_cm;   /* approach manoeuvre's configured stopping distance */
     int   charge_flee_threshold; /* Mercs DOS +0x1aa / Windows +0x1ac, configured from GPS attribute 5 */
     /* condition references (engine 0x10011d20 -> 0x10013400 / 0x10013a50: the rule's cond_ref is an iterator) */
     int   commanded;         /* +0x152 & 3: a commanded mate - condition 7 returns 0 (0x10012fd0) */
@@ -110,7 +123,10 @@ typedef struct {
     float leader_dist;
     float enemy_elev;        /* elevation from my origin to the target's origin, degrees (up +) */
     int   dos_standard_fire; /* use the DOS direct-aim pitch gate */
-    int32_t now_tick;        /* mission clock for the DOS fire deadline */
+    int   dos_lead_fire;     /* DOS lead-aim profile, with a narrower bearing gate */
+    float lead_bearing, lead_elev;
+    float dos_body_pitch;    /* downward pitch of the chassis in the DOS aim check */
+    int32_t now_tick, delta_ticks; /* DOS mission clock and whole ticks this frame */
     int   contact;           /* touching another mech (controller +0xa4, 0x10020e00) */
     int   out_of_weapons;    /* 0x10020880: no weapon with ammunition / working */
     int   moving;            /* controller +0x88 != 0 (0x1001ea40's out-of-weapons test) */
@@ -132,16 +148,19 @@ typedef struct {
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */
     float next_fire;         /* Windows fire-decision countdown in the native simulation */
     int32_t dos_fire_at;     /* DOS absolute deadline (unit +0x18c) */
+    int32_t dos_avoid_at, dos_avoid_factor; /* DOS obstacle scan deadline and Q16 probe scale */
     float weave, weave_ticks;/* attack manoeuvre 3 */
     int   man, prev_man, forced_man;   /* attack manoeuvre (engine +0x170 / +0x172 / +0x174), -1 none */
     float man_ticks, man_limit;
+    int32_t dos_man_at, dos_man_aux_at; /* DOS manoeuvre and phase deadlines */
     int   flank_slot;        /* manoeuvre 1: slot taken (-1 none) */
     float flank_x, flank_z, flank_retarget;
     int   flank_face;        /* manoeuvre 1: +0x184 = 1 - at the slot, turning to face the target (0x1001f9d0) */
     int   jet;               /* jet input this tick */
     int   jet_forward;       /* horizontal jet thrust input (+0x20) */
     int   jet_back;          /* backward jet input (+0x21; manoeuvre 5, 0x100208e0) */
-    int   man_phase;         /* manoeuvre 5/9 phase (engine +0x180) */
+    int   man_phase;         /* jump or aircraft pass phase */
+    int   air_pass_slot;     /* DOS manoeuvre 13's outbound direction */
     int   turn_jet;          /* jump-to-turn jets latched (0x10020950); cleared when a manoeuvre ends */
     float jump_from;         /* manoeuvre 4: height when it started */
     float last_dist;         /* manoeuvres 2/3/5: previous distance (closing speed, 0x100208f0; +0x19a, 0 at a start) */
@@ -150,6 +169,7 @@ typedef struct {
      * 181 ticks/s; target = input +4 clamped to the MGEO limit (0x1001a180). Pitch: +0x14 servo, T = 0.2 s = 36.2 ticks,
      * target = input +0 = -clamp(elevation, +-60) (0x100135d0). Stored here in game sign: up +. */
     float twist, pitch;      /* current (lagged) torso twist relative to the legs / aim pitch, degrees */
+    float dos_gait_throttle; /* throttle seen by the previous DOS gait request */
     float twist_demand, pitch_demand;   /* the AI's inputs this step (0x100231a0: twist demand = param_2) */
     int   reverse;           /* input +0x2f (manoeuvres 8 / 10): drive backwards at half speed (0x1001ff70 / 0x1001fc00) */
     int   jet_side;          /* manoeuvre 11: lateral jets (input +0x1e) */
@@ -188,6 +208,7 @@ typedef struct {
     float guard[16][2];
     int   guard_n;
     unsigned rng;
+    ai_dos_rng *dos_rng;     /* shared with the other minds and combat decisions in this mission */
 } ai_mind;
 
 void ai_init(ai_mind *m, int order_prog);
@@ -203,6 +224,7 @@ void ai_post(ai_mind *m, int cond);
 /* the target of a guided launch reacts (engine 0x10020ac0): shooter_level = the shooter's pilot level (player 1).
  * side_free(ctx, side) reports whether a 50 m sidestep that way (-1 left, +1 right) is clear. */
 void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int (*side_free)(void *ctx, int side), void *ctx);
+void ai_missile_response(ai_mind *m, const ai_view *v, int (*side_free)(void *ctx, int side), void *ctx);
 /* The nav steering (3Dfx 0x10013600 / DOS 0x229e0, the AI's and the player's autopilot): err = bearing - heading in
  * degrees (-180..180) -> the leg input +0xc (819.2 = full). ai_dos_int: the DOS edition's integer form (whole degrees,
  * floored) */

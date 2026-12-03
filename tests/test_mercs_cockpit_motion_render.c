@@ -1,10 +1,10 @@
-#include "sdl3_test.h"
 /* A rigid cockpit translated together with its eye must remain fixed on
  * screen. Three synthetic struts provide an image-space oracle independent
  * of the pose bookkeeping. The legacy integer path is a required negative
  * control: it must visibly move as fractional translation crosses a cm.
  * No commercial models or images are embedded. */
 #define SDL_MAIN_HANDLED
+#include "sdl3_test.h"
 #include "gpu_test.h"
 #include "mercscockpit.h"
 #include <math.h>

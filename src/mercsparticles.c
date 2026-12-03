@@ -2,7 +2,7 @@
 #include <limits.h>
 #include <string.h>
 
-/* Behavioral authority: DOS 298f0/29684/29724,2a0d4/29f38/29fa4;
+/* Behavioral authority: DOS 298f0/29684/29724,29ce0/29b10/29bb0,2a0d4/29f38/29fa4;
  * dedicated 3dfx 10042080/10041c50/10041cf0,100427a0/10042730/10042350.
  * See tests/fixtures/particles for instruction-derived fixtures and boundaries. */
 static int32_t asr(int32_t x, unsigned bits)
@@ -32,9 +32,8 @@ void mercs_particles_init(mercs_particles *p, int edition, uint32_t seed)
     p->edition = edition == MERCS_PARTICLES_3DFX ? edition : MERCS_PARTICLES_DOS;
     p->enabled = 1;
     empty(p);
-    /* Original 127-entry random lookup pattern (DOS 5c6e0/5c764 and 3dfx
-     * 10013800/10013890), using each edition's CRT recurrence. The port keeps
-     * this visual stream private: changing PARTICLES cannot alter combat RNG. */
+    /* Keep a local table for standalone and dedicated 3Dfx particles.
+     * DOS missions install their shared 0x5c764 stream after initialization. */
     for (i = 0; i < 127; ++i) {
         seed = p->edition == MERCS_PARTICLES_DOS ? seed * 1103515245u + 12345u : seed * 214013u + 2531011u;
         p->random_table[i] = (uint16_t)((seed >> 16) & 0x7fffu);
@@ -60,26 +59,30 @@ int mercs_particles_emit(mercs_particles *p, int kind, const int32_t origin[3],
 {
     mercs_particle_emitter *e;
     int slot, i, j, n; int32_t step[3], offset[3];
+    const int debris = kind == MERCS_PARTICLE_DEBRIS;
     if (!p || !p->enabled || !origin || !delta ||
-        (kind != MERCS_PARTICLE_MISSILE && kind != MERCS_PARTICLE_BALLISTIC) ||
+        (kind != MERCS_PARTICLE_MISSILE && kind != MERCS_PARTICLE_BALLISTIC &&
+         !(debris && p->edition == MERCS_PARTICLES_DOS)) ||
         p->count + 1 >= MERCS_PARTICLE_EMITTERS || p->free_count <= 0) return -1;
-    if (kind == MERCS_PARTICLE_MISSILE && beyond_view(origin, eye, far_distance)) return -1;
+    if (kind != MERCS_PARTICLE_BALLISTIC && beyond_view(origin, eye, far_distance)) return -1;
     slot = p->available[--p->free_count];
     e = &p->emitter[slot];
     /* Deliberately retain uninitialized-by-this-producer slots on reuse. In
      * 3dfx, ballistic producer initializes40 entries; shared draw reads64. */
     e->kind = kind; e->born = now;
     memcpy(e->pos, origin, sizeof e->pos);
-    n = kind == MERCS_PARTICLE_MISSILE ? (p->edition == MERCS_PARTICLES_DOS ? 16 : 64)
-                                      : (p->edition == MERCS_PARTICLES_DOS ? 10 : 40);
+    n = debris ? 16 : kind == MERCS_PARTICLE_MISSILE ? (p->edition == MERCS_PARTICLES_DOS ? 16 : 64)
+                                                    : (p->edition == MERCS_PARTICLES_DOS ? 10 : 40);
     for (j = 0; j < 3; ++j) {
-        e->velocity[j] = asr(delta[j], kind == MERCS_PARTICLE_MISSILE ? 3 : 4);
+        e->velocity[j] = debris ? delta[j] / 2 : asr(delta[j], kind == MERCS_PARTICLE_MISSILE ? 3 : 4);
         offset[j] = step[j] = kind == MERCS_PARTICLE_MISSILE ? asr(delta[j], 4) : delta[j] / n;
     }
     for (i = 0; i < n; ++i) {
         for (j = 0; j < 3; ++j) offset[j] = add32(offset[j], step[j]);
-        for (j = 0; j < 3; ++j)
-            e->offset[i][j] = add32(offset[j], kind == MERCS_PARTICLE_MISSILE ? random_n(p, j == 1 ? 50 : 10) - (j == 1 ? 25 : 5) : 0);
+        for (j = 0; j < 3; ++j) {
+            const int bound = j == 1 ? 50 : debris ? 4 : 10;
+            e->offset[i][j] = add32(offset[j], kind == MERCS_PARTICLE_BALLISTIC ? 0 : random_n(p, bound) - bound / 2);
+        }
     }
     p->active[p->count++] = (uint16_t)slot;
     return slot;
@@ -106,6 +109,10 @@ void mercs_particles_step(mercs_particles *p, int32_t now)
             int c = (int)((double)age * scale * 17.0);
             e->pos[1] = add32(e->pos[1], random_n(p, 10));
             e->color = (uint8_t)(c < 2 ? 21 : 64 - c / 2);
+        } else if (e->kind == MERCS_PARTICLE_DEBRIS) {
+            int shade = (int)((double)age * (double)(1.0f / 45.0f) * 7.0);
+            e->pos[1] = add32(e->pos[1], random_n(p, 10));
+            e->color = (uint8_t)(222 - shade);
         } else e->color = 3;
         ++i;
     }
@@ -119,8 +126,8 @@ int mercs_particles_collect(const mercs_particles *p,
     for (i = 0; i < p->count; ++i) {
         const mercs_particle_emitter *e = &p->emitter[p->active[i]];
         int32_t depth = depth_for_z ? depth_for_z(user, e->pos[2]) : 0;
-        int j, k, n = p->edition == MERCS_PARTICLES_3DFX ? 64 : e->kind == MERCS_PARTICLE_MISSILE ? 16 : 10;
-        int stride = e->kind == MERCS_PARTICLE_BALLISTIC && depth > 10000 ? 2 : 1;
+        int j, k, n = p->edition == MERCS_PARTICLES_3DFX ? 64 : e->kind == MERCS_PARTICLE_BALLISTIC ? 10 : 16;
+        int stride = e->kind != MERCS_PARTICLE_MISSILE && depth > 10000 ? 2 : 1;
         int line = e->kind == MERCS_PARTICLE_MISSILE && depth <= 20000;
         for (j = 0; j < n && count < capacity; j += stride) {
             mercs_particle_primitive *v = &out[count++];

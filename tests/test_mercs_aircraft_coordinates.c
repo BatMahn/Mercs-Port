@@ -291,6 +291,33 @@ static void scenes(prj_archive *a, int archive_index)
     }
 }
 
+static void class8_altitudes(void)
+{
+    const float center = 10000.0f;
+    /* DOS BUZ1 publishes 300 cm per callback after the descent exceeds
+     * that distance. Both originals apply the throttle term before the cap. */
+    eq(class8_altitude(30000, 28200, center, 0, NULL), 29700, 0, "class8 altitude", "capped descent");
+    eq(class8_altitude(30000, 31800, center, 0, NULL), 30300, 0, "class8 altitude", "capped climb");
+    eq(class8_altitude(30000, 29900, center, 0, NULL), 29900, 0, "class8 altitude", "uncapped descent");
+    eq(class8_altitude(0, 100, center, 0.03125f, NULL), -28, 0, "class8 altitude", "throttle before cap");
+    eq(class8_altitude(30000, 30100, center, 0.125f, NULL), 29700, 0, "class8 altitude", "throttle changes direction");
+    /* Original DOS 0x2b5b0 and 0x2b538, executed with supplied body and
+     * input coordinates. The step is per callback at any frame length. */
+    int32_t pitch = 0;
+    eq(class8_altitude(50000, 42000, 0, 0, &pitch), 49700, 0, "DOS aircraft", "descent altitude");
+    eq(pitch, 65536, 0, "DOS aircraft", "first descent pitch");
+    eq(class8_altitude(50000, 58000, 0, 0, &pitch), 50300, 0, "DOS aircraft", "climb altitude");
+    eq(pitch, 0, 0, "DOS aircraft", "pitch approaches new climb target");
+    pitch = -10 * 65536;
+    class8_altitude(40000, 41000, 0, 0, &pitch);
+    eq(pitch, -655360, 0, "DOS aircraft", "climb pitch limit");
+    eq(dos_aircraft_roll(0, 819.2f), -327680, 0, "DOS aircraft", "first bank step");
+    eq(dos_aircraft_roll(0, -819.2f), 327680, 0, "DOS aircraft", "first opposite bank step");
+    eq(dos_aircraft_roll(0, 64.0f), -368640, 0, "DOS aircraft", "snap within ten degrees");
+    eq(dos_aircraft_roll(0, -64.125f), 374400, 0, "DOS aircraft", "negative input floors");
+    eq(dos_aircraft_roll(-4750000, 819.2f), -4717440, 0, "DOS aircraft", "saturated steering bank");
+}
+
 int main(int argc, char **argv)
 {
     int arg;
@@ -304,6 +331,7 @@ int main(int argc, char **argv)
 #endif
     dp_clear_roots();
     combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+    class8_altitudes();
     for (arg = 1; arg < argc; arg++) {
         char error[256]; prj_archive *a = prj_open(argv[arg], error, sizeof error);
         if (!a) { fprintf(stderr, "%s\n", error); return 2; }

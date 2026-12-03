@@ -85,7 +85,10 @@ def main():
             run(edition + '-return', [project / 'test_mercs_return', archive, edition])
             npc_overlay = scratch / (edition + '-npc-transport')
             npc_overlay.mkdir()
-            run(edition + '-ai-transport', [project / 'test_mercs_ai_transport', archive, npc_overlay])
+            transport = [project / 'test_mercs_ai_transport', archive, npc_overlay]
+            if edition == 'dos':
+                transport.append('--dos')
+            run(edition + '-ai-transport', transport)
             run(edition + '-resources', [project / 'test_mercs_resources', archive])
             for name in ('shell_data', 'shell_sim'):
                 overlay = scratch / (edition + '-' + name)

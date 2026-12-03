@@ -44,6 +44,7 @@ typedef mercs_texbinding fx_anim;
 
 typedef struct {
     int     slots[FX_TYPES];          /* pool slots of each type (XPLO count) */
+    uint8_t chunk_model[FX_CARD_SLOTS]; /* CHUNKER1 / CHUNKER2 in XPLO11 order */
     int     anim[FX_TYPES];           /* texture slot of the type's first pool object, -1 none */
     int     control[FX_TYPES][FX_CARD_SLOTS]; /* XPLO slot reset/start/stop target */
     int     render[FX_TYPES][FX_CARD_SLOTS];  /* each object's actual polygon slot */

@@ -105,6 +105,7 @@ typedef struct {
     int          anim_rate;      /* TSK duration: ticks per key (x1.5 / x1 / x0.75 by gait, engine 0x1000e600) */
     int32_t      origin[3];      /* added to every posed part (placement in a world) */
     float        heading;        /* yaw of the whole mech, degrees */
+    int32_t      air_pitch, air_roll; /* DOS aircraft body attitude, Q16 degrees */
     int          twist_node;     /* first authored THNG torso binding, -1 if none */
     float        twist;          /* torso twist relative to the legs, degrees */
     int          aim_active;     /* mission controller owns the two THNG rotations */
@@ -132,6 +133,7 @@ typedef struct {
     unsigned     mount_local_ok;
     int32_t      centre_h;       /* MGEO int[0] of the record's name (the unit's centre above its feet), 0 if none */
     int          controller_centre; /* GP class 2/5/8: publish MGEO flight centre once, in every visual profile */
+    int          turret;         /* GP class 3: DOS drives the two THNG axes independently */
 } mech3d;
 /* the mount slot for a weapon in MEK location loc (H, LT, CT, RT, LA, RA, LL, RL), -1 if none */
 int  mech3d_mount_slot(int loc);

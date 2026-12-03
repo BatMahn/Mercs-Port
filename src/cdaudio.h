@@ -18,7 +18,7 @@
  * Track numbers come from the filenames: "Track02.flac", "02 - Title.mp3",
  * "mw2_02.wav" and similar all map to track 2. On the retail disc track 1 is
  * the data track and the music starts at track 2. If your rip renumbered the
- * music to start at 1, set track_offset = 1 (or MW2_CDA_TRACK_OFFSET=1).
+ * music to start at 1, set track_offset = 1 (or MERCS_CDA_TRACK_OFFSET=1).
  *
  * Addresses are HSG sector numbers (75 sectors per second; 588 stereo frames
  * per sector at 44.1 kHz), the same units MSCDEX uses.
@@ -38,7 +38,7 @@ typedef struct cdaudio cdaudio;
 typedef struct {
     int      track_offset;  /* added to the number parsed from each filename */
     uint32_t data_sectors;  /* length of the data track before the 2 s audio pregap;
-                               0 = MW2_CDA_DATA_SECTORS, else a default */
+                               0 uses MERCS_CDA_DATA_SECTORS or the default */
     int      verbose;       /* print the TOC to stderr on open */
 } cdaudio_options;
 

@@ -478,10 +478,11 @@ static void mercs_mfd_draw_all(int w,int h)
 /* The original hides the player's whole object for an auxiliary camera,
  * then restores it for the main view. Keep shots, debris and other actors;
  * they follow the external player in the composed layer. */
-static void mfd_world_actors(glr *r,int satellite)
+static void mfd_world_actors(glr *r,int mode)
 {
     static mech3d_part *parts;
     static int capacity;
+    const int satellite = mode == MERCS_MFD_SATELLITE;
     mech3d world=g_frame_layer;
     int first=g_aux_player_first, end=g_aux_player_end;
     if(g_aux_cockpit_first>=0 && g_aux_cockpit_first<world.part_count)
@@ -508,6 +509,14 @@ static void mfd_world_actors(glr *r,int satellite)
     }
 upload:
     glr_set_actors(r,&world,(const uint8_t (*)[3])g_scene.palette,g_scene.slot,g_camo,g_clan);
+    if (mode == MERCS_MFD_DOWN && g_tex_kind == 3 && g_dos_shadow_row && !g_view->no_shadows &&
+        !g_sim.player_unit.destroyed && !g_sim.player_unit.body_detached) {
+        /* The original down view hides the unit but keeps its projected shadow. */
+        const unsigned fly = mech3d_fly_mask(g_sim.player_unit.loc_gone);
+        const float ground = g_sim.player_unit.ground;
+        for (int q = 0; q < g_pl.part_count; q++) if (!mech3d_fly_loc(&g_pl, q, fly))
+            glr_add_dos_shadow_caster(r, &g_pl.parts[q], ground != 0 ? ground + 5.0f : 0.0f);
+    }
 }
 
 static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
@@ -535,7 +544,6 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
                (int)lroundf(hud_screen_y(g_hud,(float)mw.y0*mw.uy));
         hud_end(g_hud);
         if (width<=0 || height<=0) continue;
-        mfd_world_actors(r,mode==MERCS_MFD_SATELLITE);
         int wcam = -1;   /* F9 weapon camera: the followed missile in flight */
         if (mode == MERCS_MFD_WEAPON) {
             /* engine 0x100119xx: the followed projectile (0x100469b0); none: the player's newest projectile if it is a
@@ -554,7 +562,8 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
                  * window is the moving rectangle (0x1002ab50), its centre the projection centre and its half width the focal
                  * scale (0x1002f740: focal x = zoom x hw, y = aspect x zoom x hw) - so the picture keeps the full window's
                  * shape scaled by the width, clipped to the rectangle's height */
-                int npw = (int)((float)pw * vp_wf), nph = (int)((float)ph * vp_hf), sph = (int)((float)ph * vp_wf);
+                int npw = (int)((float)pw * vp_wf), nph = (int)((float)ph * vp_hf);
+                int sph = g_tex_kind == 3 ? nph : (int)((float)ph * vp_wf);
                 if (npw < 1) npw = 1;
                 if (nph < 1) nph = 1;
                 if (sph < 1) sph = 1;
@@ -567,15 +576,36 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
                 vv.look_pitch = 0.0f;
                 vv.eye[0] = ms->x; vv.eye[1] = ms->y; vv.eye[2] = ms->z;
             } else if (g_vport == 1) { vv.look_yaw = g_pl.heading + 180.0f; vv.look_pitch=0; }
-            else if (g_vport == 2) vv.look_pitch = -90.0f;
+            else if (g_vport == 2) {
+                vv.look_pitch = -90.0f;
+                if (g_tex_kind == 3) {
+                    /* DOS looks straight down from the body center at the torso heading. */
+                    vv.free_cam = 1;
+                    vv.eye[0] = (float)g_pl.origin[0];
+                    vv.eye[1] = g_sim.player_unit.y + g_sim.player_centre_h;
+                    vv.eye[2] = (float)g_pl.origin[2];
+                    vv.look_yaw = g_pl.heading + g_pl.twist;
+                    const int32_t yaw = (int32_t)lrint((double)vv.look_yaw * 65536.0);
+                    const float cosine = (float)glr_dos_cos(yaw) / 536870912.0f;
+                    const float sine = (float)glr_dos_sin(yaw) / 536870912.0f;
+                    const float basis[9] = {cosine, sine, 0, 0, 0, -1, -sine, cosine, 0};
+                    /* Keep the DOS horizontal axes when forward is exactly vertical. */
+                    memcpy(vv.look_rot, basis, sizeof basis);
+                    vv.look_rot_ok = 1;
+                }
+            }
             else if (g_vport == 5) {
                 vv.free_cam=1; vv.ortho_w=100000.0f/(float)(1<<g_sat_i);
                 vv.satellite=1;
-                vv.eye[0]=(float)g_pl.origin[0];vv.eye[2]=(float)g_pl.origin[2];
-                vv.eye[1]=g_sim.player_unit.y+100000.0f;
+                if (g_tex_kind == 3) vv.eye[1] = vv.ortho_w;
+                else {
+                    vv.eye[0]=(float)g_pl.origin[0];vv.eye[2]=(float)g_pl.origin[2];
+                    vv.eye[1]=g_sim.player_unit.y+100000.0f;
+                }
                 vv.look_yaw=0;vv.look_pitch=-90.0f;
             }   /* rear / straight down */
             vv.vfov = 2.0f * atanf(tanf(73.74f * 3.14159265f / 360.0f) / 2.0f) * 180.0f / 3.14159265f;   /* all three at zoom 2.0 (0x1001bc50) */
+            mfd_world_actors(r, mode);
             glr_draw_rect(r, &vv, px, py, pw, ph);
             rb_viewport(0, 0, w, h);
         }
@@ -627,7 +657,7 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
                 vv.solo = 1; vv.fog_density = 0; vv.wire = 0;
                 vv.mono[0] = vv.mono[1] = vv.mono[2] = 0.0f; vv.mono[3] = 2.0f;   /* each part's tint */
                 vv.ambient = 0.35f; vv.point_light = 0;
-            }
+            } else mfd_world_actors(r, mode);
             glr_draw_rect(r, &vv, px, py, pw, ph);
             rb_viewport(0, 0, w, h);
         }

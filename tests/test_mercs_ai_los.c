@@ -16,6 +16,9 @@ typedef struct {
     mech3d world;
     int emitted;
     float emission[3];
+    float phase_y;
+    unsigned phase_rng;
+    int phase_damage_live;
 } fixture;
 
 static void emit(void *opaque, int w, int owner, int first, float x, float z)
@@ -73,7 +76,7 @@ static fixture *init(prj_archive *a)
     f->units[0].weapons[0].state=CW_READY; f->units[0].weapons[0].location=2;
     /* A declared deterministic seed whose unchanged production draw allows
      * this ready ML. The original refire/90+1 choice is never intercepted. */
-    for (seed=1;;seed++) { unsigned copy=seed; if (!ms_roll(&copy,2)) break; }
+    for (seed=1;;seed++) { unsigned copy=seed; if (rnd_ms(&copy)%2u==0) break; }
     s->rng=seed;
     return f;
 }
@@ -192,6 +195,143 @@ done:
     return setup && stayed_asleep && woke_on_hit;
 }
 
+static int check_volley_after_target_loss(prj_archive *a, int dos)
+{
+    fixture *f = init(a);
+    msim *s = f->s;
+    combat_weapon *w = &f->units[0].weapons[0];
+    msim_dos_int = dos;
+    combat_set_weapon_profile(dos ? COMBAT_PROFILE_DOS : COMBAT_PROFILE_RETAIL);
+    s->player_unit.destroyed = 1;
+    w->state = CW_FIRING;
+    w->shots = 1;
+    s->fx_delta_ticks = 61;
+    combat_step(s, 61.0f / COMBAT_TICKS_PER_S);
+    if (dos) dos_actor_weapons(s, 0);
+    int pass = f->emitted == 1 && w->pulses_due == 0 && w->shots == 0;
+    printf("%s{\"dos\":%d,\"emitted\":%d,\"queued\":%d,\"pass\":%s}",
+           dos ? "," : "", dos, f->emitted, w->pulses_due, pass ? "true" : "false");
+    destroy(f);
+    return pass;
+}
+
+static int check_dos_lead_aim(void)
+{
+    /* The DOS 0x39fe8 slice, with the original trig tables initialized.
+     * Laser range here is the cached pre-lead range, 26832 cm. */
+    static const struct {
+        float velocity[3];
+        int frame, weapon, yaw, pitch;
+    } cases[] = {
+        {{0, 0, 0}, 6, 37, 1740377, 55894},
+        {{24, 1, 0}, 6, 37, 2651856, 89615},
+        {{-24, -1, 0}, 6, 37, 1039040, 27691},
+        {{0, 0, 24}, 6, 37, 1329180, 43385},
+        {{0, 0, -24}, 6, 37, 2131745, 67297},
+        {{0, 0, 100}, 6, 37, 1740377, 55894},
+        {{0, 0, 101}, 6, 37, 1740377, 55894},
+        {{24, 1, 0}, 6, 10, 1740377, 55894},
+        {{24, 1, 0}, 353, 37, 1740377, 55894}
+    };
+    msim *s = calloc(1, sizeof *s);
+    combat_unit actor = {.weapon_count = 1};
+    int failures = 0;
+    if (!s) return 0;
+    s->units = &actor;
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        ai_view v = {.enemy_dist = 26832, .delta_ticks = cases[i].frame,
+            .enemy_bearing = 1740377.0f / 65536.0f, .enemy_elev = 55894.0f / 65536.0f};
+        const float delta[3] = {12000.0f, 400.0f, 24000.0f};
+        memcpy(s->player_vel, cases[i].velocity, sizeof s->player_vel);
+        actor.weapons[0].weapon = cases[i].weapon;
+        dos_lead_aim(s, 0, -1, delta, &v);
+        /* The trig table interpolation can differ by one Q16 unit. */
+        if (fabsf(v.lead_bearing - (float)cases[i].yaw / 65536.0f) > 1.0f / 65536.0f ||
+            fabsf(v.lead_elev - (float)cases[i].pitch / 65536.0f) > 1.0f / 65536.0f) {
+            fprintf(stderr, "DOS lead case %zu got %.0f yaw and %.0f pitch\n",
+                    i, (double)v.lead_bearing * 65536.0, (double)v.lead_elev * 65536.0);
+            failures++;
+        }
+    }
+    free(s);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+    printf("{\"original_cases\":%zu,\"failures\":%d}", sizeof cases / sizeof cases[0], failures);
+    return failures == 0;
+}
+
+static void observe_effect_phase(void *opaque, int ticks)
+{
+    fixture *f = opaque;
+    (void)ticks;
+    f->phase_y = f->units[0].y;
+    f->phase_rng = f->s->dos_rng.index;
+    f->phase_damage_live = combat_damage_live;
+}
+
+static int check_dos_physics_phase(prj_archive *a)
+{
+    fixture *f = init(a);
+    msim *s = f->s;
+    msim_dos_int = ai_dos_int = 1;
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    ai_dos_rng_seed(&s->dos_rng, 93);
+    s->player_online_at = INFINITY;
+    s->on_effect_tick = observe_effect_phase;
+    f->units[0].y = 20;
+    f->units[0].vy = -8;
+    f->phase_y = 20;
+    msim_step(s, 33);
+    /* Original 0x1c6b6/0x1c6c0/0x1c6cf: the ground pass lands the
+     * actor and draws its sample rate before effects and player startup. */
+    int settled = f->phase_y == 0 && f->units[0].landed_vy < -5.384f;
+    int startup = f->phase_rng == 1 &&
+        s->player_online_at == (float)dos_tick_deadline_ms(33, 1093 + s->dos_rng.values[1] % 364) &&
+        s->player_startup_sound_variant == s->dos_rng.values[2] % 10;
+    int old_damage_live = combat_damage_live;
+    combat_damage_live = 0;
+    s->player_online_at = s->now + 6;
+    msim_step(s, 6);
+    int startup_boundary = !f->phase_damage_live && combat_damage_live && s->player_unit.offline;
+    msim_step(s, 6);
+    startup_boundary &= f->phase_damage_live && !s->player_unit.offline;
+    combat_damage_live = old_damage_live;
+    printf("{\"landed_before_effects\":%d,\"landing_rate_before_startup\":%d,\"first_damage_frame\":%d}",
+           settled, startup, startup_boundary);
+    destroy(f);
+    msim_dos_int = ai_dos_int = 0;
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+    return settled && startup && startup_boundary;
+}
+
+static int check_dos_fire_input_cadence(prj_archive *a, int turret)
+{
+    fixture *f = init(a);
+    msim *s = f->s;
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    msim_dos_int = ai_dos_int = 1;
+    ai_init(&f->minds[0], -1);
+    if (turret) f->actors[0].unit_class = 3;
+    f->minds[0].state = AI_TARGET;
+    f->minds[0].tgt = -1;
+    f->minds[0].rng = 0;
+    s->player[0] = 0;
+    s->player[2] = 10000;
+    install_world(f);
+    msim_step(s, 350);
+    const int fires_as_expected = f->units[0].ai_trigger && f->emitted == turret;
+    if (!turret) msim_step(s, 350);
+    const int motion_waits = s->shot_count == 1 && s->shots[0].age == 0;
+    msim_step(s, 6);
+    const int advances = s->shot_count == 1 && s->shots[0].age == 1;
+    const int pass = fires_as_expected && f->emitted == 1 && motion_waits && advances;
+    printf("{\"fire_cadence\":%d,\"emitted\":%d,\"first_flight_on_following_tick\":%d,\"pass\":%s}",
+           fires_as_expected, f->emitted, motion_waits && advances, pass ? "true" : "false");
+    destroy(f);
+    ai_dos_int = msim_dos_int = 0;
+    return pass;
+}
+
 int main(int argc,char **argv)
 {
     prj_archive *a;char error[256];int id,fail=0,checks=0;
@@ -244,7 +384,7 @@ int main(int argc,char **argv)
         pre_state=f->units[0].weapons[0].state;
         combat_step(s,0);trigger=f->units[0].ai_trigger;decision_rng=s->rng;
         if(expected>=0 && (trigger!=expected||f->emitted!=0||f->units[0].weapons[0].state!=pre_state))fail++;
-        {unsigned expected_rng=before_rng; (void)ms_roll(&expected_rng,2);if(decision_rng!=expected_rng)fail++;}
+        {unsigned expected_rng=before_rng; (void)rnd_ms(&expected_rng);if(decision_rng!=expected_rng)fail++;}
         /* One native frame consumes the previous decision. ML first pulse
          * interval is 60 ticks, so 61 ticks makes the actual projectile
          * observable. No fresh wants_fire decision is permitted in this
@@ -280,5 +420,22 @@ int main(int argc,char **argv)
         if (!check_wake_on_impact(a, dos)) fail++;
         checks += 2;
     }
-    prj_close(a);printf("\n],\"graded_consumer_cases\":16,\"ungraded_ownership_observations\":0,\"diagnostic_cases\":5,\"checks\":%d,\"failures\":%d,\"pass\":%s}\n",checks,fail,fail?"false":"true");return fail?1:0;
+    printf("],\"target_loss_volley\":[");
+    for (int dos = 0; dos < 2; dos++) {
+        if (!check_volley_after_target_loss(a, dos)) fail++;
+        checks++;
+    }
+    printf("],\"dos_trigger_cadence\":");
+    if (!check_dos_fire_input_cadence(a, 0)) fail++;
+    checks++;
+    printf(",\"dos_turret_trigger_cadence\":");
+    if (!check_dos_fire_input_cadence(a, 1)) fail++;
+    checks++;
+    printf(",\"dos_lead_aim\":");
+    if (!check_dos_lead_aim()) fail++;
+    checks++;
+    printf(",\"dos_physics_phase\":");
+    if (!check_dos_physics_phase(a)) fail++;
+    checks++;
+    prj_close(a);printf("\n,\"graded_consumer_cases\":16,\"ungraded_ownership_observations\":0,\"diagnostic_cases\":5,\"checks\":%d,\"failures\":%d,\"pass\":%s}\n",checks,fail,fail?"false":"true");return fail?1:0;
 }

@@ -42,6 +42,64 @@ static int read_ground(glr *r, glr_view *v, int x, int y)
     return p[0];
 }
 
+static void dos_shadows(glr *r)
+{
+    uint8_t palette[256][3], luma[16 * 256];
+    wtb_vertex vertices[4] = {
+        {.x = -400, .y = 2000, .z = 400}, {.x = 400, .y = 2000, .z = 400},
+        {.x = 400, .y = 2000, .z = -400}, {.x = -400, .y = 2000, .z = -400},
+    };
+    wtb_poly polygon = {.color = 0x20, .n = 4, .idx = {0, 1, 2, 3}};
+    wtb_object object = {.verts = vertices, .vert_count = 4, .polys = &polygon, .poly_count = 1};
+    mech3d_part casters[2] = {
+        {.model = {.objects = &object, .object_count = 1}, .pos = {-300, 0, 0}, .casts = 1},
+        {.model = {.objects = &object, .object_count = 1}, .pos = {300, 0, 0}, .casts = 1},
+    };
+    mech3d actors = {.parts = casters, .part_count = 2};
+    texture *slots[GLR_SLOTS] = {0};
+    glr_view view;
+    for (int i = 0; i < 256; i++) {
+        memset(palette[i], i, 3);
+        for (int shade = 0; shade < 16; shade++) luma[shade * 256 + i] = (uint8_t)i;
+    }
+    luma[7 * 256 + 208] = 188;
+    luma[7 * 256 + 188] = 77;
+    glr_set_dos(r, palette, luma);
+    glr_set_dos_shadow(r, 7);
+    check(glr_set_actors(r, &actors, palette, slots, 0, 0) == 0, "projected shadow geometry loads");
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.eye[1] = 1000;
+    view.look_pitch = -90;
+    view.dos_ground_index = 208;
+    check(read_ground(r, &view, 220, 160) == 188, "one DOS shadow applies the selected LUMA row once");
+    check(read_ground(r, &view, 160, 160) == 77, "two DOS shadows remap the previous shadow's palette index");
+    check(read_ground(r, &view, 290, 160) == 208, "ground beyond the projected shadow keeps its original index");
+    view.no_shadows = 1;
+    check(read_ground(r, &view, 160, 160) == 208, "the Shadows switch skips the palette remap");
+
+    mech3d hidden = {0};
+    check(glr_set_actors(r, &hidden, palette, slots, 0, 0) == 0, "hide the caster's visible model");
+    glr_add_dos_shadow_caster(r, &casters[0], 0.0f);
+    uint32_t tile = 0xff00002a;
+    texture ground_tile = {.w = 1, .h = 1, .rgba = &tile};
+    mercs_ground ground = {.mode = 1, .size = 320000, .repeats = {117, 117}, .clip = {2500, 20000, 50000}};
+    glr_set_mercs_ground(r, &ground_tile, &ground);
+    view.no_shadows = 0;
+    rb_frame(320, 320);
+    rb_target(0);
+    glr_draw_rect(r, &view, 10, 10, 160, 160);
+    unsigned char center[4], outside[4];
+    gpu_test_read_rgba(90, 90, 1, 1, center);
+    gpu_test_read_rgba(164, 90, 1, 1, outside);
+    if (center[0] != 0 || outside[0] != 208)
+        fprintf(stderr, "DOS inset shadow: center %u, outside %u\n", center[0], outside[0]);
+    check(gpu_test_ok() && center[0] == 0 && outside[0] == 208,
+          "DOS inset paints the hidden unit's solid shadow on flat ground");
+    glr_set_mercs_ground(r, NULL, NULL);
+}
+
 static int original_fog(int mode, int depth, int z)
 {
     size_t i;
@@ -164,6 +222,75 @@ static void dos(glr *r, glr_view *v, mercs_ground *ground)
     }
     glr_set_mercs_ground(r,NULL,NULL);
     check(read_ground(r,v,160,160)==208,"clearing scene removes previous textured ground");
+    v->look_pitch = 0;
+    v->dos_band = 35;
+    v->dos_sky_index = 96;
+    check(read_ground(r, v, 160, 159) == 126, "DOS haze includes the level horizon row");
+    check(read_ground(r, v, 160, 158) == 208, "DOS flat ground starts below the horizon row");
+    check(read_ground(r, v, 160, 194) == 97 && read_ground(r, v, 161, 194) == 96,
+          "DOS haze dithers from the top edge");
+
+    /* BET1's MCGA view stores horizontal and vertical focal values of
+     * 10485760 and 8738080 in 16.16, with a center at (160, 100). */
+    v->dos_resolution = 320;
+    v->vfov = 73.74f;
+    v->eye[0] = v->eye[1] = v->eye[2] = 0;
+    gpu_test_draw(r, v, 320, 200);
+    int x, y, z;
+    const float point[3] = {1000, 1000, -5000};
+    check(glr_dos_project(r, point, &x, &y, &z) == 1 && x == 192 && y == 72 && z == 20000,
+          "MCGA world markers use the original anisotropic 320 x 200 projection");
+    check(glr_dos_project(r, (float[3]){0, 0, -82}, &x, &y, &z) == 1 &&
+          glr_dos_project(r, (float[3]){0, 0, -81}, &x, &y, &z) == 0,
+          "MCGA camera markers use the original 81 cm near plane");
+
+    wtb_vertex star = {.x = 1000, .y = 1000, .z = 5000};
+    wtb_poly point_face = {.color = 0x0550, .n = 1, .idx = {0}};
+    wtb_object sky = {.verts = &star, .vert_count = 1, .polys = &point_face, .poly_count = 1};
+    mech3d_part stars = {.model = {.objects = &sky, .object_count = 1}};
+    mech3d one_star = {.part_count = 1, .parts = &stars};
+    texture *slots[GLR_SLOTS] = {0};
+    check(glr_set_mech(r, &one_star, palette, slots, 0, 0) == 0,
+          "single-corner DOS sky face loads");
+    unsigned char area[3 * 3 * 4];
+    gpu_test_draw(r, v, 320, 200);
+    gpu_test_read_rgba(191, 125, 3, 3, area);
+    int matching = 0;
+    for (int i = 0; i < 9; i++) matching += area[i * 4] == 85;
+    check(gpu_test_ok() && matching == 1 && area[4 * 4] == 85,
+          "MCGA star covers one pixel at the original world projection");
+    v->dos_resolution = 1024;
+    gpu_test_draw(r, v, 1024, 768);
+    check(glr_dos_project(r, (float[3]){0, 0, -258}, &x, &y, &z) == 1 &&
+          glr_dos_project(r, (float[3]){0, 0, -257}, &x, &y, &z) == 0,
+          "XGA camera markers use the original 257 cm near plane");
+    gpu_test_read_rgba(613, 484, 3, 3, area);
+    matching = 0;
+    for (int i = 0; i < 9; i++) matching += area[i * 4] == 85;
+    check(gpu_test_ok() && matching == 1 && area[4 * 4] == 85,
+          "XGA star covers the same single pixel as the original");
+
+    /* BET1's rear/down camera uses a 103 x 80 viewport at 2x zoom.
+     * Its horizontal focal length is 102 and its near plane is 52 cm. */
+    star = (wtb_vertex){.x = 40, .y = 10, .z = 100};
+    glr_view inset = *v;
+    inset.dos_resolution = 0;
+    inset.vfov = 41.11209f;
+    check(glr_set_mech(r, &one_star, palette, slots, 0, 0) == 0, "DOS inset point loads");
+    rb_frame(160, 120);
+    rb_target(0);
+    glr_draw_rect(r, &inset, 20, 30, 103, 80);
+    unsigned char pixel[4];
+    gpu_test_read_rgba(112, 79, 1, 1, pixel);
+    check(gpu_test_ok() && pixel[0] == 85, "DOS inset uses the original width and near plane");
+    gpu_test_read_rgba(22, 107, 1, 1, pixel);
+    check(gpu_test_ok() && pixel[0] > 110 && pixel[0] < 120, "DOS inset uses the main display's haze thickness");
+    uint32_t zoom;
+    glr_dos_view(r, &zoom, &x, &y);
+    check(zoom == 33554432 && x == 1024 && y == 768, "DOS inset preserves the main HUD projection");
+
+    mech3d no_stars = {0};
+    glr_set_mech(r, &no_stars, palette, slots, 0, 0);
 }
 
 int main(void)
@@ -183,7 +310,7 @@ int main(void)
     glr_default_view(&v);v.free_cam=1;v.vfov=90;v.ambient=1;v.bilinear=0;
     v.eye[0]=12345;v.eye[2]=-6789;v.ti_light=1;v.ti_gnd[0]=v.ti_gnd[1]=v.ti_gnd[2]=1;
     v.fog_color[0]=v.fog_color[1]=v.fog_color[2]=0;
-    accelerated(r,&v,&white,&ground);dos(r,&v,&ground);
+    accelerated(r,&v,&white,&ground);dos(r,&v,&ground);dos_shadows(r);
     glr_destroy(r);rb_quit();SDL_DestroyWindow(window);SDL_Quit();
     printf("Mercs ground: %d passed, %d failed\n",passed,failed);
     return failed?1:0;

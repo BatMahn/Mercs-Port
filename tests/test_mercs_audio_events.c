@@ -70,6 +70,24 @@ static void jet_events(void)
         msim_jet_audio(s, &m, &s->player_unit, (float)MERCS_ORIGINAL_JET_CASES[i].ticks);
         assert(!audio_count);
     }
+    /* DOS 0x33738 uses the positional sample's shared rate draw even
+     * when no mixer is listening. The local low-fuel warning skips it. */
+    ai_dos_rng_seed(&s->dos_rng, 93);
+    combat_jet_refill_dos = 1;
+    m.mount_local_ok = 1u << 6;
+    s->on_sound = NULL;
+    s->sound_range_m = 100;
+    s->player_unit.jet_on = s->player_unit.human = 1;
+    s->player_unit.jet_fuel = 1000;
+    msim_jet_audio(s, &m, &s->player_unit, 2);
+    assert(s->dos_rng.index == 1);
+    s->sound_range_m = 1;
+    msim_jet_audio(s, &m, &s->player_unit, 2);
+    assert(s->dos_rng.index == 1);
+    s->sound_range_m = 100;
+    s->player_unit.jet_fuel = 454;
+    msim_jet_audio(s, &m, &s->player_unit, 2);
+    assert(s->dos_rng.index == 1);
     free(s);
     puts("PASS: 720 actual jet-mount callbacks match executed DOS/Windows originals, plus720 inactive-jet cases.");
 }
@@ -171,10 +189,37 @@ static void guided_fire_events(void)
     puts("PASS: 3,600 DOS/Windows guided-fire probability and target checks use one roll for GPS6 audio and forced lock.");
 }
 
+static void mission_radio_timing(void)
+{
+    static unsigned char pcm[11025];
+    sfx *device = g_sfx;
+    g_sfx = NULL;
+    g_sim.radio_busy = 0;
+    on_radio(NULL, "outcome");
+    on_radio(NULL, NULL);
+    assert(!g_radio_waiting && !g_sim.radio_busy);
+    g_sfx = device;
+
+    setenv("MERCS_SFX_SIMCLOCK", "1", 1);
+    sfx_log_time = 4.0;
+    memset(pcm, 128, sizeof pcm);
+    sfx_play_pcm_voice(g_sfx, pcm, sizeof pcm, 1.0f);
+    assert(sfx_voice_busy(g_sfx));
+    g_radio_waiting = g_vq_n = g_vq_phase = g_vq_flush_done = 1;
+    g_startup_audio_played = g_startvoice_at = g_previous_power_state = 1;
+    mission_radio_reset();
+    assert(!g_radio_waiting && !g_vq_n && !g_vq_phase && !g_vq_flush_done);
+    assert(!g_startup_audio_played && g_startvoice_at == -1 && g_previous_power_state == -1);
+    assert(!sfx_voice_busy(g_sfx));
+    unsetenv("MERCS_SFX_SIMCLOCK");
+    sfx_log_time = -1;
+    puts("PASS: silent mission radio cannot delay exit, and a new mission discards pending and playing speech.");
+}
+
 int main(void)
 {
     assert(SDL_Init(SDL_INIT_AUDIO)); g_sfx = sfx_create(NULL); assert(g_sfx);
-    jet_events(); warning_events(); guided_fire_events();
+    jet_events(); warning_events(); guided_fire_events(); mission_radio_timing();
     sfx_destroy(g_sfx); g_sfx = NULL; SDL_Quit();
     puts("PASS: actual native audio producers; no original or user save files modified.");
     return 0;

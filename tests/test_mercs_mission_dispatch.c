@@ -62,6 +62,48 @@ static void scheduler(void)
     }
 }
 
+static int protect_losses(void *user, int table, int node, uint32_t kind, const char *name, int *lost)
+{
+    (void)table; (void)node; (void)kind; (void)name;
+    *lost = *(const int *)user;
+    return 2;
+}
+
+static void protect_and_timer_orders(void)
+{
+    for (int dos = 0; dos <= 1; dos++) {
+        mtbl_logic *m = calloc(1, sizeof *m);
+        int lost = 0;
+        mtbl_world w = {.user = &lost, .targets = protect_losses};
+        if (!m) exit(2);
+        case_name = dos ? "DOS protected objective and standalone timer" : "Windows protected objective and standalone timer";
+        m->dos = dos;
+        m->player_table = 1;
+        m->table_count = 2;
+        for (int t = 0; t < 2; t++) {
+            m->tables[t].node_count = 3;
+            m->tables[t].nodes[0] = (mtbl_node){.kind = MTBL_K_TIMER, .require_all = 1, .delay = 10};
+            m->tables[t].nodes[1] = (mtbl_node){.kind = MTBL_K_PROTECT, .require_all = 1, .delay = 1, .objective = 'M'};
+            m->tables[t].nodes[2] = (mtbl_node){.kind = MTBL_K_HOLD, .require_all = 1, .delay = UINT32_MAX};
+            m->ended[t][1] = -1;
+        }
+        mtbl_logic_step(m, 0, &w); scheduler_steps++;
+        equal(m->current[0], dos ? 1 : 0, "plain timer order priority");
+        equal(m->state[0][1], MTBL_ACTIVE, "protect remains active with two survivors");
+        lost = 1;
+        mtbl_logic_step(m, 1000, &w); scheduler_steps++;
+        equal(m->state[0][1], MTBL_PROTECT_LOSS, "nonplayer protected group lost one member");
+        equal(m->ended[0][1], 1000, "partial loss dates the node immediately");
+        equal(m->result[0], 3, "partial loss fails the main objective's table");
+        equal(m->state[1][1], MTBL_FAILED, "selected player table fails directly");
+        mtbl_logic_step(m, 2000, &w); scheduler_steps++;
+        equal(m->state[0][1], MTBL_FAILED, "strict timer passes on second second and finalizes partial loss");
+        equal(m->result_time[0], 1000, "timer does not rewrite early result time");
+        equal(m->current[0], dos ? 2 : 0, "following hold becomes the active DOS order");
+        free(m);
+    }
+}
+
 typedef struct { msim *s; int count, refuse, type, instance; unsigned generation; float pos[3]; int member_state; } capture;
 static void effect_capture(void *opaque, int type, const float p[3])
 {
@@ -152,9 +194,11 @@ static void dispatch_fixtures(void)
 static void handover_and_refusal(void)
 {
     static const int dts[]={1,6,33,100,250}; const int p[3]={79000,3200,19300}; int dos,j,frame,refused;
+    const int old_dos = msim_dos_int;
     for (dos=0;dos<2;dos++) for (j=0;j<COUNT(dts);j++) for(refused=0;refused<2;refused++) {
         capture got; msim *s=synthetic(&got,5,p); int dt=dts[j];
         case_name=refused?"full-step instant allocation refusal":"full-step hold/instant/hold handover";
+        msim_dos_int = s->logic.dos = dos;
         combat_set_weapon_timing(dos); fx_set_timing(dos); got.refuse=refused; s->now=141000-dt;
         for(frame=0;frame<4;frame++) {
             msim_step(s,dt); native_steps++;
@@ -167,6 +211,7 @@ static void handover_and_refusal(void)
         equal(s->logic.result[0],0,"fixture is not a campaign win");
         destroy_synthetic(s);
     }
+    msim_dos_int = old_dos;
 }
 static void poststate_controls(void)
 {
@@ -227,6 +272,185 @@ static void authored_bindings(const char *path)
     }
     msim_free(s); world3d_free_actors(actors,count); free(s); prj_close(a);
 }
+
+static void dos_leader_assignment_cadence(void)
+{
+    const int old_dos = msim_dos_int;
+    const int position[3] = {79000, 3200, 19300};
+    capture got;
+    msim *s = synthetic(&got, 5, position);
+    case_name = "DOS leader assigns one member per controller callback";
+    published_instant(s, 5);
+    mtbl_node *order = &s->logic.tables[5].nodes[1];
+    order->kind = MTBL_K_DESTROY1;
+    order->delay = UINT32_MAX;
+    snprintf(order->target, sizeof order->target, "UserStar");
+    s->player_class = 1;
+    s->ai.progs[0].states[s->ai.progs[0].state_count++] = AI_TARGET;
+    msim_dos_int = 1;
+    msim_step(s, 250); native_steps++;
+    equal(s->minds[1].state, AI_TARGET, "first callback assigns follower");
+    equal(s->minds[0].state, AI_IDLE, "leader waits for next callback");
+    msim_step(s, 250); native_steps++;
+    equal(s->minds[0].state, AI_TARGET, "second callback assigns leader");
+    msim_dos_int = old_dos;
+    destroy_synthetic(s);
+}
+
+static void outcome_radio(void *user, const char *sound)
+{
+    int *calls = user;
+    if (strcmp(sound, "BET68") == 0) ++*calls;
+}
+
+typedef struct { int count; char name[5][12]; } radio_capture;
+
+static void capture_radio(void *user, const char *sound)
+{
+    radio_capture *c = user;
+    if (c->count < 5) snprintf(c->name[c->count], sizeof c->name[0], "%s", sound);
+    c->count++;
+}
+
+static void dos_result_radio_order(void)
+{
+    /* Original 0x1db0d and 0x1db63 call the one-time outcome radio
+     * service before marking the command node complete. */
+    const int position[3] = {79000, 3200, 19300};
+    capture got;
+    radio_capture radio = {0};
+    msim *s = synthetic(&got, 5, position);
+    mtbl_table *table = &s->logic.tables[0];
+    case_name = "DOS radio keeps first outcome and command order";
+    table->node_count = 3;
+    table->nodes[0] = (mtbl_node){.kind = MTBL_K_START, .require_all = 1, .sound_start = "START"};
+    table->nodes[1] = (mtbl_node){.kind = MTBL_K_STAR_WIN, .require_all = 1, .sound_start = "WINNODE"};
+    table->nodes[2] = (mtbl_node){.kind = MTBL_K_STAR_LOSE, .require_all = 1, .sound_start = "LOSENODE"};
+    snprintf(table->win_sound, sizeof table->win_sound, "WIN");
+    snprintf(table->lose_sound, sizeof table->lose_sound, "LOSE");
+    s->dos_end = 1;
+    s->on_radio = capture_radio;
+    s->shot_user = &radio;
+    s->on_effect = NULL;
+    msim_step(s, 33); native_steps++;
+    equal(radio.count, 4, "one outcome with three node lines");
+    equal(!strcmp(radio.name[0], "START"), 1, "start line first");
+    equal(!strcmp(radio.name[1], "WIN"), 1, "first outcome before its node line");
+    equal(!strcmp(radio.name[2], "WINNODE"), 1, "win node line");
+    equal(!strcmp(radio.name[3], "LOSENODE"), 1, "lose node line");
+    equal(s->outcome, 2, "announcement shows first result");
+    equal(s->logic.result[0], 3, "mission return sees final table value");
+    destroy_synthetic(s);
+}
+
+static void dos_mission_exit_clock(void)
+{
+    const int position[3] = {79000, 3200, 19300};
+    capture got;
+    msim *s = synthetic(&got, 5, position);
+    int calls = 0;
+    case_name = "DOS mission result announces while radio is busy";
+    s->dos_end = 1;
+    s->now = 1003;
+    s->radio_busy = 1;
+    s->logic.result[0] = 4;
+    s->logic.result_time[0] = s->now;
+    s->on_radio = outcome_radio;
+    s->shot_user = &calls;
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exit_wait, 1, "waits for radio without deferring outcome");
+    equal(calls, 1, "outcome queues immediately");
+    equal(s->end_flush_at, 0, "flush waits for exit");
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exiting, 0, "busy queue still holds exit");
+    s->radio_busy = 0;
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exiting, 1, "quiet queue starts exit");
+    equal(s->end_flush_at, 2462, "flush after 264 ticks from exit");
+    equal(s->end_at, 3011, "return after 364 ticks from exit");
+    s->now = 3009;
+    msim_step(s, 1); native_steps++;
+    equal(s->over, 0, "deadline tick itself does not exit");
+    msim_step(s, 1); native_steps++;
+    equal(s->over, 1, "first tick past the deadline exits");
+    equal(calls, 1, "outcome queues once");
+    destroy_synthetic(s);
+
+    case_name = "DOS ejection camera deadline";
+    s = synthetic(&got, 5, position);
+    s->dos_end = 1;
+    s->now = 1003;
+    s->player_unit.destroyed = s->player_unit.intact_out = s->player_unit.ejected = 1;
+    msim_step(s, 1); native_steps++;
+    s->now = 5998;
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exiting, 0, "camera holds until the end tick");
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exit_wait, 1, "camera signals the exit manager on tick 182 + 910");
+    equal(s->dos_exiting, 0, "exit manager already ran on the signal frame");
+    msim_step(s, 1); native_steps++;
+    equal(s->dos_exiting, 1, "exit manager consumes the camera signal on the next frame");
+    destroy_synthetic(s);
+}
+
+static void dos_player_jet_cadence(void)
+{
+    const int old_dos = msim_dos_int, old_refill = combat_jet_refill_dos;
+    msim *s = calloc(1, sizeof *s);
+    if (!s) exit(2);
+    case_name = "DOS jet controller uses the retained mission ticks";
+    msim_dos_int = combat_jet_refill_dos = s->player_vertical = 1;
+    s->player_target = -1;
+    s->player_unit = (combat_unit){.human = 1, .jets = 3, .jet_ddy = 0.1f, .jet_fuel = 1000};
+    msim_step(s, 20);
+    equal(s->fx_delta_ticks, 3, "first 20 ms crosses three ticks");
+    equal(s->player_unit.jet_fuel, 1000, "first callback discards three ticks");
+    msim_step(s, 20);
+    equal(s->fx_delta_ticks, 4, "second 20 ms crosses four ticks");
+    equal(s->player_unit.jet_fuel, 1001, "second callback adds one tick");
+    s->player_unit.jet_fuel = 2;
+    s->player_jet_input = 1;
+    msim_step(s, 25);
+    equal(s->fx_delta_ticks, 4, "third callback spans four ticks");
+    equal(s->player_unit.y > 0, 1, "last fuel gives upward thrust in physics");
+    equal(s->player_unit.jet_fuel, 0, "last fuel burns in the controller");
+    equal(s->player_unit.jet_on, 0, "effects stop when fuel runs out");
+    msim_dos_int = old_dos;
+    combat_jet_refill_dos = old_refill;
+    free(s);
+}
+
+static void dos_masc_cadence(void)
+{
+    msim *s = calloc(1, sizeof *s);
+    if (!s) exit(2);
+    case_name = "DOS MASC malfunction cadence at 0x328c0";
+    s->player_masc = s->player_masc_gait = 1;
+    s->player_unit.heat = s->player_unit.heat_mark = 262146.0f / 65536.0f;
+    ai_dos_rng_seed(&s->dos_rng, 1);
+    s->dos_rng.values[0] = s->dos_rng.values[1] = 12;
+    s->now = 1000;
+    dos_player_masc(s);
+    equal(s->dos_rng.index, 0, "182 ticks does not roll");
+    s->now = dos_tick_deadline_ms(0, 183);
+    s->player_masc_gait = 0;
+    dos_player_masc(s);
+    equal(s->dos_rng.index, 0, "unflagged gait key does not roll");
+    s->player_masc_gait = 1;
+    s->player_unit.invulnerable = 1;
+    dos_player_masc(s);
+    equal(s->dos_rng.index, 1, "invulnerability still consumes the roll");
+    equal(s->player_masc, 1, "invulnerability prevents malfunction");
+    s->player_unit.invulnerable = 0;
+    s->now = dos_tick_deadline_ms(0, 2003);
+    dos_player_masc(s);
+    equal(s->player_masc_roll_at, 2003, "late callback rolls once at the current tick");
+    equal(s->dos_rng.index, 2, "only one roll after a long gap");
+    equal(s->player_masc, 0, "malfunction releases MASC");
+    equal(s->player_unit.heat * 65536, 327682, "exact Q16 heat addition");
+    free(s);
+}
+
 int main(int argc,char **argv)
 {
     int i;
@@ -234,7 +458,12 @@ int main(int argc,char **argv)
     unsetenv("MERCS_INSTALL_DIR"); unsetenv("MERCS_CD_DIR"); unsetenv("MERCS_CD_IMAGE"); unsetenv("MERCS_OF"); unsetenv("MERCS_OE");
 #endif
     dp_clear_roots(); combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
-    scheduler(); dispatch_fixtures(); handover_and_refusal(); poststate_controls(); transition_controls();
+    scheduler(); protect_and_timer_orders(); dispatch_fixtures(); handover_and_refusal(); poststate_controls(); transition_controls();
+    dos_leader_assignment_cadence();
+    dos_mission_exit_clock();
+    dos_result_radio_order();
+    dos_player_jet_cadence();
+    dos_masc_cadence();
     for(i=1;i<argc;i++) authored_bindings(argv[i]);
     printf("{\"summary\":true,\"checks\":%u,\"failures\":%u,\"original_scheduler_cases\":%d,\"scheduler_updates\":%u,\"original_dispatch_cases\":%d,\"original_transition_cases\":%d,\"native_ms_steps\":%u,\"scene_initializations\":%u,\"authored_actor_bindings\":%u,\"scope\":\"executed-original runtime snapshots plus declared native integration; archive initialization only; no campaign wins\"}\n",checks,failures,COUNT(original_order_fixtures),scheduler_steps,COUNT(original_dispatch_fixtures),COUNT(original_transition_fixtures),native_steps,scene_loads,bindings);
     return failures?1:0;

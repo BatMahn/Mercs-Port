@@ -62,6 +62,7 @@ void mech3d_use_skeleton(mech3d *dst, const mech3d *src)
     dst->eye_node = src->eye_node; dst->twist_node = src->twist_node;
     dst->centre_h = src->centre_h;
     dst->controller_centre = src->controller_centre;
+    dst->turret = src->turret;
     memcpy(dst->fall_node, src->fall_node, sizeof src->fall_node);
     memcpy(dst->pofo_node, src->pofo_node, sizeof src->pofo_node);
 }
@@ -179,6 +180,7 @@ static int mech3d_load_repr(prj_archive *a, const char *record, int repr, mech3d
         if (strcmp(chunks[k].tag, "GP") == 0 && chunks[k].size >= 4) {
             int unit_class = (int16_t)(chunks[k].data[2] | chunks[k].data[3] << 8);
             out->controller_centre = unit_class == 2 || unit_class == 5 || unit_class == 8;
+            out->turret = unit_class == 3;
         }
     /* the pilot's eye node: EYEO { i16 node } (engine 0x1003eabe) */
     out->eye_node = -1;
@@ -846,6 +848,7 @@ void mech3d_copy_pose(mech3d *dst,const mech3d *src)
 {
     memcpy(dst->origin,src->origin,sizeof dst->origin);
     dst->heading=src->heading;dst->twist=src->twist;dst->pose_off=src->pose_off;
+    dst->air_pitch=src->air_pitch;dst->air_roll=src->air_roll;
     dst->aim_active=src->aim_active;dst->aim_pitch=src->aim_pitch;dst->aim_distance=src->aim_distance;
     dst->fall_active=src->fall_active;dst->fall_pitch=src->fall_pitch;dst->fall_center=src->fall_center;
     dst->controller_centre=src->controller_centre;
@@ -888,8 +891,18 @@ static void solve_nodes_at_aim(const mech3d *m, const anim_set *anim, float t, i
      * (-8382, 1805, 4020); TURRET / A / B / C / F / G / J have centre 0 and keep their offsets) */
     const int dos_hips = m->centre_h > 0 && (((mech3d_dos_hips || m->controller_centre) && m->bind_count > 0) ||
                                              (mech3d_dos_hips && !m->controller_centre && m->bind_count == 0));
+    const int dos_turret = mech3d_dos_hips && m->turret;
 
-    mat3_axis(hr, 1, m->heading);
+    if (m->air_pitch || m->air_roll) {
+        const int32_t bounds[6] = {0};
+        const int32_t pose[9] = {1, 1, 1, m->air_pitch,
+                                 (int32_t)lrintf(m->heading * 65536.0f), m->air_roll, 0, 0, 0};
+        bwd_transform body;
+        bwd_transform_block(&body, bounds, pose);
+        for (i = 0; i < 9; ++i) hr[i] = (float)body.m[i] / 536870912.0f;
+    } else {
+        mat3_axis(hr, 1, m->heading);
+    }
     if (m->fall_active) {
         float pitch[9];
         mat3_axis(pitch, 0, (float)m->fall_pitch / 65536.0f);
@@ -913,10 +926,10 @@ static void solve_nodes_at_aim(const mech3d *m, const anim_set *anim, float t, i
                 lpos[0] = lpos[1] = lpos[2] = 0;   /* the DOS hips: no OBJ offset (mech3d_dos_hips) */
             if (m->aim_active && m->skel_index[i] == m->twist_node) {
                 bwd_transform control;
-                bwd_transform_torso(&control,pitch_half(m->aim_pitch),(int32_t)lrintf(m->twist*65536.0f));
+                bwd_transform_torso(&control,dos_turret ? 0 : pitch_half(m->aim_pitch),(int32_t)lrintf(m->twist*65536.0f));
                 for(k=0;k<9;k++)lrot[k]=(float)control.m[k]/536870912.0f;
             } else if (m->aim_active && m->skel_index[i] == m->fall_node[1]) {
-                bwd_transform control;int32_t bounds[6]={0},angles[9]={1,1,1,arm_pitch,0,0,0,0,0};
+                bwd_transform control;int32_t bounds[6]={0},angles[9]={1,1,1,dos_turret ? m->aim_pitch : arm_pitch,0,0,0,0,0};
                 bwd_transform_block(&control,bounds,angles);
                 for(k=0;k<9;k++)lrot[k]=(float)control.m[k]/536870912.0f;
             } else if (m->twist_node >= 0 && m->skel_index[i] == m->twist_node && m->twist != 0) {
@@ -970,7 +983,9 @@ static void solve_nodes(const mech3d *m, const anim_set *anim, float t,
 {
     int i,eye=-1,arm=-1;
     solve_nodes_at_aim(m,anim,t,0,wrot,wpos,done);
-    if(!m->aim_active || m->fall_node[1]<0)return;
+    /* DOS 0x3a4fe and 0x3a539 publish the turret pitch and yaw directly.
+     * The mech's arm convergence transform is a separate controller. */
+    if(!m->aim_active || m->fall_node[1]<0 || (mech3d_dos_hips && m->turret))return;
     for(i=0;i<m->skel_count;i++)if(done[i]) {
         if(m->skel_index[i]==m->eye_node)eye=i;
         if(m->skel_index[i]==m->fall_node[1])arm=i;

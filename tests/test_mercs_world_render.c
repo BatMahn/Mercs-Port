@@ -1,4 +1,3 @@
-#include "sdl3_test.h"
 /* Actual GPU regression for Mercs accelerated world fog.
  *
  * The references below are hand-computed meshes already clipped at z=60 cm.
@@ -11,6 +10,7 @@
  * this error from lighting, texture sampling, and the backdrop.
  */
 #define SDL_MAIN_HANDLED
+#include "sdl3_test.h"
 #include "gpu_test.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -20,7 +20,7 @@
 #include "prj.h"
 #include <math.h>
 
-enum { MAX_W = 256, MAX_H = 192 };
+enum { MAX_W = 640, MAX_H = 480 };
 
 typedef struct { int x, y, z; } point;
 typedef struct {
@@ -352,6 +352,47 @@ static void dos_far_polygons(glr *renderer, int *passed, int *failed)
     }
 }
 
+static void dos_painter_depth(glr *renderer, int *passed, int *failed)
+{
+    enum { WIDTH = 128 };
+    /* The slanted panel is closer at the center ray but has the farther
+     * corner (15 m vs. 10 m). DOS paints the flat panel over the overlap. */
+    wtb_vertex vertices[] = {
+        {.x = -300, .y = 400, .z = 500}, {.x = -300, .y = -400, .z = 500},
+        {.x = 600, .y = -400, .z = 1500}, {.x = 600, .y = 400, .z = 1500},
+        {.x = -400, .y = 400, .z = 1000}, {.x = -400, .y = -400, .z = 1000},
+        {.x = 400, .y = -400, .z = 1000}, {.x = 400, .y = 400, .z = 1000}
+    };
+    wtb_poly polygons[] = {
+        {.n = 4, .color = 0x0240, .idx = {0, 1, 2, 3}},
+        {.n = 4, .color = 0x0c00, .idx = {4, 5, 6, 7}}
+    };
+    wtb_object object = {.verts = vertices, .vert_count = 8, .polys = polygons, .poly_count = 2};
+    mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
+    mech3d model = {.parts = &part, .part_count = 1};
+    glr_view view;
+
+    glr_set_dos(renderer, palette, NULL);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.vfov = 90;
+    view.dos_ground_index = view.dos_sky_index = 0;
+    for (int order = 0; order < 2; order++) {
+        if (glr_set_mech(renderer, &model, palette, NULL, 0, 0) < 0) { (*failed)++; return; }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        int center = actual[(64 * WIDTH + 64) * 4];
+        int left = actual[(64 * WIDTH + 32) * 4];
+        if (!gpu_test_ok() || center != 0xc0 || left != 0x24) {
+            fprintf(stderr, "DOS painter depth, order %d: center index %d, left index %d\n", order, center, left);
+            (*failed)++;
+        } else (*passed)++;
+        wtb_poly first = polygons[0];
+        polygons[0] = polygons[1];
+        polygons[1] = first;
+    }
+}
+
 static void dos_texture_across_eye(glr *renderer, int *passed, int *failed)
 {
     enum { WIDTH = 128 };
@@ -399,6 +440,61 @@ static void dos_texture_across_eye(glr *renderer, int *passed, int *failed)
             (*failed)++;
         } else (*passed)++;
     }
+
+    /* Identical projected width at two different depths. Type 6 uses the
+     * screen midpoint (u=8), including when the right edge is clipped. */
+    wtb_vertex saved_vertices[4];
+    memcpy(saved_vertices, vertices, sizeof vertices);
+    const wtb_vertex affine_vertices[4] = {
+        {.x = -500, .y = 375, .z = 1000}, {.x = -500, .y = -375, .z = 1000},
+        {.x = 1000, .y = -750, .z = 2000, .a = 16}, {.x = 1000, .y = 750, .z = 2000, .a = 16}
+    };
+    polygon.color = 0x6001;
+    for (int clipped = 0; clipped <= 1; clipped++) {
+        memcpy(vertices, affine_vertices, sizeof vertices);
+        if (clipped) vertices[2].x = vertices[3].x = 3000;
+        if (glr_set_mech(renderer, &model, palette, tex_slots, 0, 0) < 0) { (*failed)++; return; }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        unsigned int centre = actual[(64 * WIDTH + 64) * 4];
+        unsigned int wanted = clipped ? 4 * 16 : 8 * 16;
+        if (!gpu_test_ok() || centre != wanted) {
+            fprintf(stderr, "DOS affine texture, clipped=%d: centre index %u, expected %u\n", clipped, centre, wanted);
+            (*failed)++;
+        } else (*passed)++;
+        if (!clipped) {
+            view.dos_texture_linear = 1;
+            gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+            gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+            centre = actual[(64 * WIDTH + 64) * 4];
+            if (!gpu_test_ok() || centre < 112 || centre > 136) {
+                fprintf(stderr, "DOS filtered affine texture: centre value %u, expected around 120\n", centre);
+                (*failed)++;
+            } else (*passed)++;
+            view.dos_texture_linear = 0;
+        }
+    }
+    /* A native-resolution span can have more than 64 groups of 16 pixels.
+     * The sample at x=1400 is at texel 27, which wraps to texel 11. */
+    const wtb_vertex wide_vertices[4] = {
+        {.x = -768, .y = 24, .z = 768}, {.x = -768, .y = -24, .z = 768},
+        {.x = 767, .y = -24, .z = 768, .a = 30}, {.x = 767, .y = 24, .z = 768, .a = 30}
+    };
+    memcpy(vertices, wide_vertices, sizeof vertices);
+    polygon.color = 0x5001;
+    view.vfov = 73.7398f;
+    if (glr_set_mech(renderer, &model, palette, tex_slots, 0, 0) < 0) { (*failed)++; return; }
+    gpu_test_draw(renderer, &view, 1536, 1152);
+    unsigned char pixel[4];
+    gpu_test_read_rgba(1400, 576, 1, 1, pixel);
+    if (!gpu_test_ok() || pixel[0] != 176) {
+        fprintf(stderr, "Wide DOS texture span: index %u, expected 176\n", pixel[0]);
+        (*failed)++;
+    } else (*passed)++;
+    view.vfov = 90;
+    memcpy(vertices, saved_vertices, sizeof vertices);
+    polygon.color = 0x5001;
+    if (glr_set_mech(renderer, &model, palette, tex_slots, 0, 0) < 0) { (*failed)++; return; }
     /* FOG.TBL and STANDARD.TBL both remap some texels at level 15. */
     memset(luma + 15 * 256, 193, 256);
     glr_set_dos(renderer, palette, luma);
@@ -503,6 +599,46 @@ static void dos_texture_span_edges(glr *renderer, int *passed, int *failed)
     }
 }
 
+static void dos_shallow_texture_span(glr *renderer, int *passed, int *failed)
+{
+    enum { WIDTH = 640, HEIGHT = 480 };
+    /* BET3's TL1PLAIN triangle in camera-relative coordinates. At this
+     * viewport it projects to (148,249), (1291,249), (649,245). The DOS
+     * scan converter includes the horizontal bottom edge. */
+    wtb_vertex vertices[] = {
+        {.x = -16412, .z = 30423},
+        {.x = 89556, .z = 29518},
+        {.x = 53480, .z = 51998}
+    };
+    wtb_poly polygon = {.n = 3, .color = 0x5001, .idx = {0, 1, 2}};
+    wtb_object object = {.verts = vertices, .vert_count = 3, .polys = &polygon, .poly_count = 1};
+    mech3d_part part = {.model = {.objects = &object, .object_count = 1}};
+    mech3d model = {.parts = &part, .part_count = 1};
+    texture *textures[GLR_SLOTS] = {[1] = &white_texture};
+    uint8_t luma[16 * 256];
+    glr_view view;
+
+    memset(luma, 193, sizeof luma);
+    luma[0] = 0;
+    glr_set_dos(renderer, palette, luma);
+    glr_default_view(&view);
+    view.free_cam = 1;
+    view.eye[1] = 875;
+    view.vfov = 73.74f;
+    view.dos_amb = 128;
+    view.dos_ground_index = view.dos_sky_index = 0;
+    if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) { (*failed)++; return; }
+    gpu_test_draw(renderer, &view, WIDTH, HEIGHT);
+    gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, actual);
+
+    int bottom = actual[((HEIGHT - 1 - 249) * WIDTH + 550) * 4];
+    int below = actual[((HEIGHT - 1 - 250) * WIDTH + 550) * 4];
+    if (!gpu_test_ok() || bottom != 193 || below != 0) {
+        fprintf(stderr, "DOS shallow texture: bottom index %d, next row %d\n", bottom, below);
+        (*failed)++;
+    } else (*passed)++;
+}
+
 static void dos_flat_point_light(glr *renderer, int *passed, int *failed)
 {
     enum { WIDTH = 128 };
@@ -546,6 +682,36 @@ static void dos_flat_point_light(glr *renderer, int *passed, int *failed)
         if (!gpu_test_ok() || left != 110 || right != 110) {
             fprintf(stderr, "DOS flat %s light: palette %u/%u, expected 110 on both sides\n",
                     local ? "MLIT" : "LITE", left, right);
+            (*failed)++;
+        } else (*passed)++;
+    }
+
+    /* With one light beside the first corner, 0x4f855 uses the same
+     * direction everywhere on the textured face. Per-corner light vectors
+     * instead make the far side of the face darker. */
+    uint8_t luma[16 * 256];
+    texture *textures[GLR_SLOTS] = {[1] = &white_texture};
+    for (int level = 0; level < 16; level++)
+        memset(luma + level * 256, 100 + level, 256);
+    luma[0] = 0;
+    glr_set_dos(renderer, palette, luma);
+    polygon.color = 0x5001;
+    view.dos_mlit[0][0] = -550;
+    view.dos_mlit[0][2] = 1000;
+    if (glr_set_mech(renderer, &model, palette, textures, 0, 0) < 0) { (*failed)++; return; }
+    for (int light = 0; light < GLR_DOS_LOCAL_LIGHTS; light += GLR_DOS_LOCAL_LIGHTS - 1) {
+        view.dos_mlit_n = light + 1;
+        if (light != 0) {
+            memcpy(view.dos_mlit[light], view.dos_mlit[0], sizeof view.dos_mlit[0]);
+            /* Other lights are outside the polygon's light boxes. */
+            for (int i = 0; i < light; i++) view.dos_mlit[i][0] = 10000;
+        }
+        gpu_test_draw(renderer, &view, WIDTH, WIDTH);
+        gpu_test_read_rgba(0, 0, WIDTH, WIDTH, actual);
+        int lower = actual[(42 * WIDTH + 48) * 4];
+        int upper = actual[(85 * WIDTH + 48) * 4];
+        if (!gpu_test_ok() || lower != 114 || upper != 114) {
+            fprintf(stderr, "DOS textured local light %d: lower index %d, upper %d, expected 114\n", light, lower, upper);
             (*failed)++;
         } else (*passed)++;
     }
@@ -667,10 +833,14 @@ done:
 
 static void office_tower_windows(glr *renderer, const char *archive, int *passed, int *failed)
 {
-    enum { WIDTH = 1080, HEIGHT = 720, FIRST_WINDOW = 20, WINDOWS = 6, WALL = 1 };
+    enum { WIDTH = 1080, HEIGHT = 720, WINDOWS = 6, LAST_WALL = 27 };
     static unsigned char alone[WIDTH * HEIGHT * 4], wall[WIDTH * HEIGHT * 4], pal[256][3];
-    static const struct { float yaw, distance; } views[] = {
-        {180, 9000}, {130, 14000}, {180, 30000}, {160, 65000}, {200, 65000}
+    static const struct { float offset, distance; } views[] = {
+        {0, 9000}, {-50, 14000}, {0, 30000}, {-20, 65000}, {20, 65000}
+    };
+    static const struct { int first_window, wall; float x, z, yaw; } sides[] = {
+        {20, 1, -1500, 6900, 180}, {8, 0, -1500, -6800, 0},
+        {2, 26, 5600, 50, 270}, {14, 27, -8600, 50, 90}
     };
     static uint32_t texels[4] = {0xff000040, 0xff000040, 0xff000040, 0xff000040};
     texture glass = {0};
@@ -687,7 +857,7 @@ static void office_tower_windows(glr *renderer, const char *archive, int *passed
 
     if (!a || prj_read_named(a, "POLY", "S_1SMTWR", &record) != PRJ_OK ||
         wtb_parse(record.data, record.size, &tower) || tower.object_count != 1 ||
-        tower.objects[0].poly_count <= FIRST_WINDOW + WINDOWS - 1) {
+        tower.objects[0].poly_count <= LAST_WALL) {
         fprintf(stderr, "Cannot load the office tower from %s %s\n", archive, error);
         (*failed)++;
         goto done;
@@ -719,44 +889,50 @@ static void office_tower_windows(glr *renderer, const char *archive, int *passed
     model.parts = &part;
     model.part_count = 1;
 
-    polys[0] = face.polys[WALL];
-    memcpy(polys + 1, face.polys + FIRST_WINDOW, WINDOWS * sizeof *polys);
-    for (size_t i = 0; i < sizeof views / sizeof views[0]; i++) {
-        float angle = views[i].yaw * 0.01745329252f;
-        int visible = 0, missing = 0;
-        camera.look_yaw = views[i].yaw;
-        camera.eye[0] = -1500 - sinf(angle) * views[i].distance;
-        camera.eye[2] = 6900 - cosf(angle) * views[i].distance;
+    const wtb_poly *authored = face.polys;
+    for (size_t side = 0; side < sizeof sides / sizeof sides[0]; side++) {
+        /* The east and west faces store their windows before the wall. */
+        int wall_first = sides[side].wall < sides[side].first_window;
+        polys[wall_first ? 0 : WINDOWS] = authored[sides[side].wall];
+        memcpy(polys + wall_first, authored + sides[side].first_window, WINDOWS * sizeof *polys);
+        for (size_t i = 0; i < sizeof views / sizeof views[0]; i++) {
+            float yaw = sides[side].yaw + views[i].offset;
+            float angle = yaw * 0.01745329252f;
+            int visible = 0, missing = 0;
+            camera.look_yaw = yaw;
+            camera.eye[0] = sides[side].x - sinf(angle) * views[i].distance;
+            camera.eye[2] = sides[side].z - cosf(angle) * views[i].distance;
 
-        /* The same six authored windows are the reference. The glass wall
-         * must not cover their interiors where they sit 1–2 cm in front. */
-        face.polys = polys + 1;
-        face.poly_count = WINDOWS;
-        if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
-        gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
-        gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, alone);
+            /* The same six authored windows are the reference. The glass wall
+             * must not cover their interiors where they sit 1–7 cm in front. */
+            face.polys = polys + wall_first;
+            face.poly_count = WINDOWS;
+            if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
+            gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+            gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, alone);
 
-        face.polys = polys;
-        face.poly_count = WINDOWS + 1;
-        if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
-        gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
-        gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, wall);
+            face.polys = polys;
+            face.poly_count = WINDOWS + 1;
+            if (glr_set_mech(renderer, &model, pal, textures, 0, 0) < 0) { (*failed)++; break; }
+            gpu_test_draw(renderer, &camera, WIDTH, HEIGHT);
+            gpu_test_read_rgba(0, 0, WIDTH, HEIGHT, wall);
 
-        for (int y = 2; y < HEIGHT - 2; y++) for (int x = 2; x < WIDTH - 2; x++) {
-            int p = y * WIDTH + x;
-            /* Allow the DOS span walk to snap edges differently after the
-             * small physical lift. An interior hole is a depth failure. */
-            if (!window_pixel(alone, p) || !window_pixel(alone, p - 2) ||
-                !window_pixel(alone, p + 2) || !window_pixel(alone, p - 2 * WIDTH) ||
-                !window_pixel(alone, p + 2 * WIDTH)) continue;
-            visible++;
-            if (!window_pixel(wall, p)) missing++;
+            for (int y = 2; y < HEIGHT - 2; y++) for (int x = 2; x < WIDTH - 2; x++) {
+                int p = y * WIDTH + x;
+                /* Allow the DOS span walk to snap edges differently after the
+                 * small physical lift. An interior hole is a depth failure. */
+                if (!window_pixel(alone, p) || !window_pixel(alone, p - 2) ||
+                    !window_pixel(alone, p + 2) || !window_pixel(alone, p - 2 * WIDTH) ||
+                    !window_pixel(alone, p + 2 * WIDTH)) continue;
+                visible++;
+                if (!window_pixel(wall, p)) missing++;
+            }
+            if (!gpu_test_ok() || visible < 1000 || missing) {
+                fprintf(stderr, "Office tower at %.0f m, yaw %.0f lost %d of %d window pixels\n",
+                        (double)views[i].distance / 100.0, (double)yaw, missing, visible);
+                (*failed)++;
+            } else (*passed)++;
         }
-        if (!gpu_test_ok() || visible < 1000 || missing) {
-            fprintf(stderr, "Office tower at %.0f m, yaw %.0f lost %d of %d window pixels\n",
-                    (double)views[i].distance / 100.0, (double)views[i].yaw, missing, visible);
-            (*failed)++;
-        } else (*passed)++;
     }
 
     /* DOSBox capture of the whole tower at 220 m with FOG.TBL. The
@@ -857,8 +1033,10 @@ int main(int argc, char **argv)
     translated_clip(renderer, &view, &passed, &failed);
     height_goldens(renderer, &view, &passed, &failed);
     dos_far_polygons(renderer, &passed, &failed);
+    dos_painter_depth(renderer, &passed, &failed);
     dos_texture_across_eye(renderer, &passed, &failed);
     dos_texture_span_edges(renderer, &passed, &failed);
+    dos_shallow_texture_span(renderer, &passed, &failed);
     dos_flat_point_light(renderer, &passed, &failed);
     if (argc > 1) {
         dos_rec1_roof(renderer, argv[1], &passed, &failed);

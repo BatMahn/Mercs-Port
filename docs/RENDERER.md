@@ -129,9 +129,14 @@ its DXIL is signed by that release's validator. The tool change reorders some ge
 shaders' behaviour differs only by that change, which the Vulkan runs here confirm. Metal and Direct3D 12 output
 has not been run on hardware since.
 
-The DOS far-distance fix regenerates `world_dos_vs`. The DOS texture sampling and flat lighting fixes
-regenerate `world_dos_fs`. Both use glslang 16.6.0, SPIRV-Cross commit
-`f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7`, and DXC 1.10.0.5373 with the existing uniform layout.
+The DOS far-distance, painter depth and shallow-span fixes affect `world_dos_vs`. DOS texture sampling and lighting
+affect `world_dos_fs`. DOS horizon changes also affect `world_fs`, which draws the backdrop. All four world shaders
+share the expanded `WorldFrame` layout for 32 DOS local lights (3488 bytes).
+These use glslang 16.6.0, SPIRV-Cross commit
+`f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7`, and DXC 1.10.0.5373.
+The DOS fragment shader carries the extreme row as a scalar to avoid a pointer phi instruction that Wine 11.18
+rejects. The shared polygon span walk reads each edge by corner ordinal. Direct3D 12 and Vulkan pass the REC1 and
+LUT1 renderer goldens under Wine.
 
 ## Validation and limits
 

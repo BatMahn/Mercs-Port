@@ -75,6 +75,53 @@ static void check_weapon_slots(int silent)
     }
 }
 
+static unsigned display_roll(void *user, unsigned bound)
+{
+    unsigned *calls = user;
+    assert(bound == 10);
+    return (*calls)++ % bound;
+}
+
+static void check_dos_display_criticals(void)
+{
+    combat_unit u = {0};
+    unsigned calls = 0;
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    u.human = 1;
+    u.damage_roll = display_roll;
+    u.damage_rng = &calls;
+    u.slot_count[MEK_LA] = 3;
+    u.slots[MEK_LA][0] = MEK_EQ_SHOULDER;
+    u.slots[MEK_LA][1] = MEK_EQ_SENSORS;
+    u.slots[MEK_LA][2] = MEK_EQ_HAND;
+    crit_item(&u, MEK_LA + 1, 0, 0);
+    assert(calls == 34);
+    crit_item(&u, MEK_LA + 1, 0, 0);
+    assert(calls == 68);
+    for (unsigned i = 0; i < 34; ++i)
+        assert(u.dos_display_damage[i] == (i % 10 < 2) + ((i + 34) % 10 < 5));
+    crit_item(&u, MEK_LA + 1, 0, 1);
+    assert(calls == 68 && u.slot_count[MEK_LA] == 0);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+}
+
+static void check_dos_last_round(void)
+{
+    combat_unit u = {0};
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    u.weapon_count = 1;
+    u.weapons[0] = (combat_weapon){.weapon = 36, .ammo = 1, .state = CW_READY};
+    prepare_volley(&u, &u.weapons[0]);
+    combat_tick_weapons(&u, 20);
+    int first = -1;
+    assert(combat_next_projectile_ex(&u, &first) == 36 && first == 0);
+    assert(combat_next_projectile(&u) == -1 && u.heat == 0 && u.weapons[0].state == -1);
+    prepare_volley(&u, &u.weapons[0]);
+    combat_tick_weapons(&u, 20);
+    assert(combat_next_projectile(&u) == -1 && u.weapons[0].ammo == 0);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+}
+
 static void check_torso_spread(void)
 {
     unsigned seed,seen=0;
@@ -168,6 +215,65 @@ static void check_downhill_frame(void)
     assert(crab.y < 991.0f && crab.vy < 0.0f);
 }
 
+static void check_dos_jet_fuel(void)
+{
+    /* Original DOS controller 0x3255c, with the supplied whole-frame delta. */
+    static const struct {
+        int fuel, ticks, held, offline, cheat, human, remaining, firing;
+    } cases[] = {
+        {1000, 1,  0, 0, 0, 1, 1000, 0},
+        {1000, 3,  0, 0, 0, 1, 1000, 0},
+        {1000, 4,  0, 0, 0, 1, 1001, 0},
+        {1000, 7,  0, 0, 0, 1, 1001, 0},
+        {1000, 13, 0, 0, 0, 1, 1003, 0},
+        {1819, 16, 0, 0, 0, 1, 1823, 0},
+        {1823, 3,  0, 0, 0, 1, 1820, 0},
+        {2,    4,  1, 0, 0, 1, 0,    0},
+        {8,    7,  1, 0, 0, 1, 1,    1},
+        {8,    7,  1, 0, 1, 1, 8,    1},
+        {8,    7,  1, 0, 1, 0, 1,    1},
+        {1,    8,  1, 1, 0, 1, 3,    0},
+        {-2,   9,  0, 0, 0, 1, -2,   0},
+    };
+    const float previous_max = combat_jet_fuel_max;
+    const int previous_profile = combat_jet_refill_dos;
+    combat_jet_fuel_max = 1820;
+    combat_jet_refill_dos = 1;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        combat_unit u = {.jets = 3, .jet_fuel = cases[i].fuel, .offline = cases[i].offline,
+                         .infinite_jets = cases[i].cheat, .human = cases[i].human};
+        combat_jets_dos_fuel(&u, cases[i].held, cases[i].ticks);
+        assert(u.jet_fuel == cases[i].remaining && u.jet_on == cases[i].firing);
+        assert(u.heat == (cases[i].firing ? 9.0f / 512.0f * cases[i].ticks : 0));
+    }
+    combat_unit u = {.jets = 3, .jet_fuel = 2, .jet_ddy = 0.1f, .human = 1};
+    unsigned rng = 1;
+    float dt = 4.0f / COMBAT_TICKS_PER_S;
+    float dy = combat_jets_dy(&u, 1, dt);
+    assert(dy > 0 && combat_jets_dos_motion(&u, 1, dt, &rng, 0));
+    assert(u.y == dy && u.jet_fuel == 2 && u.heat == 0);
+    combat_jets_dos_fuel(&u, 1, 4);
+    assert(!u.jet_on && u.jet_fuel == 0 && u.heat == 0);
+    combat_jet_fuel_max = previous_max;
+    combat_jet_refill_dos = previous_profile;
+}
+
+static void check_dos_walking_heat(void)
+{
+    /* DOS 0x32a75 with throttle code 1551 and dissipation 894 Q16
+     * adds exactly 46 Q16 heat, even when the frame crosses no ticks. */
+    const int old_profile = combat_heat_dos;
+    combat_heat_dos = 1;
+    const combat_unit start = {.heat = 2, .heat_mark = 2, .throttle_frac = 527.0f / 1024.0f,
+                               .sink_per_tick = 894.0f / 65536.0f};
+    combat_unit zero = start, long_frame = start;
+    combat_tick_elapsed(&zero, 0.001f, 0);
+    combat_tick_elapsed(&long_frame, 0.071f, 13);
+    assert(zero.heat == 2 + 46.0f / 65536.0f);
+    assert(long_frame.heat == 2 + (46.0f - 13.0f * 894.0f) / 65536.0f);
+    combat_heat_dos = old_profile;
+}
+
 static unsigned accept_ai_weapon(void *ctx, unsigned bound)
 {
     *(unsigned *)ctx = bound;
@@ -207,17 +313,154 @@ static void check_crab_weapon_walk(void)
     assert(crab.ai_sel == 1 && calls == 2);
 }
 
+static void check_dos_weapon_group_order(void)
+{
+    combat_unit u = {.weapon_count = 4, .ai_sel = 2};
+    const int groups[] = {3, 0, 0, 1};
+    unsigned bound = 0;
+    u.internal[1] = 1;
+    for (int i = 0; i < u.weapon_count; ++i)
+        u.weapons[i] = (combat_weapon){.weapon = 55, .location = 1, .state = CW_READY,
+                                      .ammo = -1, .return_group = groups[i]};
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    u.weapons[2].state = CW_FIRING;
+    assert(combat_ai_select(&u, 43000, accept_ai_weapon, &bound) == 1 && bound == 2);
+
+    u.weapons[1].state = -1;
+    u.ai_sel = 2;
+    u.ai_latch = 1;
+    assert(!combat_ai_trigger(&u) && u.ai_sel == 2 && !u.ai_latch);
+    assert(combat_ai_select(&u, 43000, accept_ai_weapon, &bound) == 3);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+}
+
+static unsigned reject_sam_weapon(void *ctx, unsigned bound)
+{
+    unsigned *calls = ctx;
+    assert(bound == 25);
+    ++*calls;
+    return 1;
+}
+
+static void check_dos_turret_retries(void)
+{
+    /* BET4 tick 20222 rejected 14 draws across two ready LRM mounts. */
+    combat_unit sam = {.weapon_count = 2, .hold_fire_above = 65, .unit_class = 3};
+    unsigned calls = 0;
+    sam.internal[1] = 1;
+    sam.weapons[0] = (combat_weapon){.weapon = 36, .location = 1, .state = CW_READY, .ammo = 30};
+    sam.weapons[1] = sam.weapons[0];
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    assert(combat_ai_select(&sam, 62000, reject_sam_weapon, &calls) == -1 && calls == 14);
+    sam.unit_class = 1;
+    calls = 0;
+    assert(combat_ai_select(&sam, 62000, reject_sam_weapon, &calls) == -1 && calls == 2);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+}
+
+static void check_dos_group_volley(void)
+{
+    /* SPA3 Commando launches all three in one DOS controller callback.
+     * The selector's range path accepts code 2 and its heat test is cumulative. */
+    const int weapons[] = {56, 39, 40};
+    combat_unit commando = {.weapon_count = 3, .hold_fire_above = 48};
+    commando.internal[1] = 1;
+    for (int i = 0; i < 3; i++)
+        commando.weapons[i] = (combat_weapon){.weapon = weapons[i], .location = 1, .state = CW_READY, .ammo = 10};
+    assert(combat_ai_select_group(&commando, 27000) == -1 && commando.ai_group_mask == 0);
+    commando.heat = 47;
+    assert(combat_ai_select_group(&commando, 10000) == -1 && commando.ai_group_mask == 0);
+
+    commando.heat = 0;
+    assert(combat_ai_select_group(&commando, 10000) == 0 && commando.ai_group_mask == 7);
+    commando.ai_trigger = 1;
+    combat_ai_trigger(&commando);
+    assert(commando.ai_latch && commando.fire_held == 7);
+    combat_tick_elapsed(&commando, 60.0f / COMBAT_TICKS_PER_S, 60);
+    for (int i = 0; i < 3; i++) assert(combat_next_projectile(&commando) == weapons[i]);
+    assert(combat_next_projectile(&commando) == -1);
+}
+
+static void check_dos_repeat_and_trigger(void)
+{
+    combat_unit u = {0};
+    u.human = 1;
+    u.no_heat = 1;
+    u.weapon_count = 2;
+    u.internal[MEK_LA] = 100;
+    for (int i = 0; i < 2; i++) {
+        u.weapons[i].weapon = 10; /* Clan machine gun: refire and pulse both 11 ticks. */
+        u.weapons[i].location = MEK_LA;
+        u.weapons[i].ammo = -1;
+    }
+    combat_set_weapon_profile(COMBAT_PROFILE_DOS);
+    combat_weapon *mount = &u.weapons[0];
+    mount->state = CW_REPEAT;
+    mount->shots = 1;
+    mount->t = 9;
+    combat_player_trigger_dos(&u, 0, 0);
+    combat_tick_elapsed(&u, 0, 1);
+    assert(mount->state == CW_REPEAT && combat_next_projectile(&u) == -1);
+    combat_tick_elapsed(&u, 0, 1);
+    assert(mount->state == CW_FIRING && mount->t == 0 && combat_next_projectile(&u) == -1);
+    combat_tick_elapsed(&u, 0, 10);
+    assert(mount->state == CW_FIRING && combat_next_projectile(&u) == -1);
+    combat_tick_elapsed(&u, 0, 1);
+    assert(combat_next_projectile(&u) == 10);
+
+    /* Selecting another mount cancels the pending repeat. An active group
+     * input can keep it queued even when that group contains only one mount. */
+    for (int group = 0; group <= 1; group++) {
+        mount->state = CW_REPEAT;
+        mount->shots = 1;
+        mount->t = 10;
+        u.fire_group = group;
+        u.fire_held = 2;
+        combat_player_trigger_dos(&u, 1, 0);
+        combat_tick_elapsed(&u, 0, 1);
+        assert(mount->state == (group ? CW_FIRING : CW_READY));
+        assert(combat_next_projectile(&u) == -1);
+    }
+
+    u.fire_group = 0;
+    u.fire_prev = 0;
+    u.fire_held = 1;
+    mount->state = CW_RECYCLE;
+    mount->t = 10;
+    combat_player_trigger_dos(&u, 0, 1);
+    combat_tick_elapsed(&u, 0, 11);
+    assert(mount->state == CW_READY && combat_next_projectile(&u) == -1);
+    combat_player_trigger_dos(&u, 0, 1);
+    combat_tick_elapsed(&u, 0, 11);
+    assert(mount->state == CW_READY && combat_next_projectile(&u) == -1);
+    u.fire_held = 0;
+    combat_tick_elapsed(&u, 0, 1);
+    u.fire_held = 1;
+    combat_player_trigger_dos(&u, 0, 1);
+    combat_tick_elapsed(&u, 0, 11);
+    assert(mount->state == CW_REPEAT && combat_next_projectile(&u) == 10);
+    combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
+}
+
 int main(void)
 {
     size_t i;
     for(i=0;i<sizeof mercs_heat_cases/sizeof mercs_heat_cases[0];i++) check_heat(&mercs_heat_cases[i]);
     check_weapon_slots(0); check_weapon_slots(1); check_torso_spread();
+    check_dos_display_criticals();
+    check_dos_last_round();
     for(i=0;i<sizeof original_locations/sizeof original_locations[0];i++) check_location(&original_locations[i]);
     check_location_survival_items();
     check_loc_level();
     check_downhill_frame();
+    check_dos_jet_fuel();
+    check_dos_walking_heat();
     check_ai_heat_cutoff();
     check_crab_weapon_walk();
+    check_dos_weapon_group_order();
+    check_dos_turret_retries();
+    check_dos_group_volley();
+    check_dos_repeat_and_trigger();
     printf("Mercs combat:62 original DOS/Windows heat cases,17 location-loss cases, weapon slots, torso spread and damage levels pass\n");
     return 0;
 }

@@ -1,8 +1,8 @@
-#include "sdl3_test.h"
 /* Real GPU depth competition between the Mercs cockpit, body and world.
  * The oracle is physical distance, independent of projection coefficients.
  * No game assets are embedded. */
 #define SDL_MAIN_HANDLED
+#include "sdl3_test.h"
 #include "gpu_test.h"
 #include <SDL3/SDL.h>
 #include <math.h>

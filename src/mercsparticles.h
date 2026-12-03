@@ -8,7 +8,7 @@
 #define MERCS_PARTICLE_POINTS 64
 #define MERCS_PARTICLE_PRIMITIVES (MERCS_PARTICLE_EMITTERS * MERCS_PARTICLE_POINTS)
 enum { MERCS_PARTICLES_DOS, MERCS_PARTICLES_3DFX };
-enum { MERCS_PARTICLE_MISSILE = 1, MERCS_PARTICLE_BALLISTIC = 3 };
+enum { MERCS_PARTICLE_MISSILE = 1, MERCS_PARTICLE_DEBRIS = 2, MERCS_PARTICLE_BALLISTIC = 3 };
 typedef struct {
     int32_t pos[3], velocity[3], offset[MERCS_PARTICLE_POINTS][3], born;
     int kind;
@@ -19,16 +19,15 @@ typedef struct {
     uint16_t active[MERCS_PARTICLE_EMITTERS], available[MERCS_PARTICLE_EMITTERS];
     uint16_t random_table[127];
     int count, free_count, edition, enabled, random_index;
-    int (*random_value)(void *user, int limit); /* optional deterministic fixture boundary */
+    int (*random_value)(void *user, int limit); /* optional mission RNG or test stream */
     void *random_user;
 } mercs_particles;
 typedef struct { float pos[3], end[3]; uint8_t color; int line; } mercs_particle_primitive;
 
 void mercs_particles_init(mercs_particles *p, int edition, uint32_t seed);
 void mercs_particles_enable(mercs_particles *p, int enabled);
-/* Integer cm, once per original producer event. Only missile trails are
- * range-culled by the original approximate distance. Ballistic launch vectors
- * are initial cm/tick velocities; missile vectors are actual frame moves. */
+/* Integer cm, once per original producer event. Smoke trails are
+ * range-culled. Ballistic vectors are velocities, smoke vectors are moves. */
 int mercs_particles_emit(mercs_particles *p, int kind, const int32_t origin[3],
                          const int32_t delta[3], int32_t now,
                          const int32_t eye[3], int32_t far_distance);

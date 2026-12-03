@@ -12,35 +12,37 @@ What is still open in the Mercenaries port, in plain language.
     more levels off, nearly all on the near building at the left. A DOSBox trace of actual pixel writes shows the far
     floor slab overwriting the nearer wall at (55, 58), (80, 62) and (82, 82). Both faces have the same farthest-corner
     depth key of 52560 quarter-centimeters. The pillars also overwrite the wall where their smaller keys sort later.
-    DOS sorts the draw queue at 0x4b9b4. The partition can exchange entries that share a key.
-    The native depth buffer selects the face nearest each pixel.
-    Matching the original visibility remains open. On BET3, DOS replaces the texture of very dark faces with the
-    first texel's palette ramp (0x4edf0). Applying the same rule reduces the mean RGB error across rows 240–250 from
-    18.22 to 6.22 in the diagnostic capture. DOS still draws an extra bottom row in parts of the horizon strip.
+    DOS sorts the draw queue at 0x4b9b4. The native perspective renderer now uses the farthest-corner key across
+    each face, which drops MED1's mean playfield RGB error from 3.44 to 2.01 at 640 × 480. Equal keys can still
+    appear in a different order because DOS's partition can exchange them. On BET3, DOS replaces the texture of very
+    dark faces with the first texel's palette ramp (0x4edf0). The native renderer includes the last sky-haze row and preserves the
+    long edge of very shallow terrain polygons. In a fresh 640 × 480 comparison, 509 of 640 pixels in the traced
+    terrain row match DOS, up from 183. Some terrain pixels still differ.
   - **Camo stripe edges** in external views still differ in places. New settled BET1 and MED1 captures match DOSBox
     best without shifting the image, even though BET1's camera is one centimeter higher and one centimeter farther
-    back in the port. **Shadow interiors** are a multiply by the shadow row's mean darkening, where
-    DOS remaps each pixel through the row. Remapping texel by texel was tried;
-    with the port's overlapping shadow polygons it came out no closer to DOSBox, so it was left out.
+    back in the port. **Unit shadows** use the original palette row on the backdrop and tiled ground. Their edges
+    still differ by a few pixels. DOS also sorts the shadow packets alongside world faces. The port composites the
+    ground shadows before drawing world geometry.
 
-  - **From the full campaign sweep (v1.2.29, docs/DOSBOX_COMPARISON.md section 5), not yet fixed:**
-    - SOL1/SPA3: DOS's mechs start fighting a little earlier than the port's. LUT1's tower
-      facades and OUT4's cockpit and DropShip are lit in DOS and dark in the port: both missions have their sun at
-      +x (LITE x +100000); flipping its sign lights them but also the mech's back, which DOS keeps dark, so the vertex
-      normal transform (MW2.EXE 0x4f79f, vertex +0x20..+0x28) still needs tracing.
+  - **From the full campaign sweep (v1.2.29, docs/DOSBOX_COMPARISON.md section 5):**
+    - LUT1's tower facade brightens when nearby explosions overlap. With the eleven explosion lights from the
+      DOS trace applied to the native scene, all 3,168 tested facade pixels match. The explosions' timing can
+      differ between runs. The light that appears in an earlier OUT4 capture still needs a matched trace.
   - **Office tower window bands** (issue [#22](https://github.com/BatMahn/Mercs-Port/issues/22)). The renderer now
     measures the authored window corners against the wall instead of treating the two planes as parallel. The
-    positive-Z face passes the DOS Vulkan regression at 90–650 m. Confirmation on the reporter's setup is pending.
+    DOS Vulkan regression passes on all four walls at 90–650 m. Confirmation on the reporter's setup is pending.
   - **REC1/REC2's external view.** The settled REC1 camera matches DOS at (-7150, 9064, -52300) cm. The DOS trace
     and the port draw the same nearby S_1CRIER roof faces. DOS applies FOG.TBL at lighting level 15 and the port had
     skipped that lookup. Restoring it drops mean RGB error in the playfield from 38.72 to 10.98 at 640 × 480.
     A follow-up REC2 capture within 10 cm vertically and 1 cm horizontally of the DOS camera drops mean RGB error
     from 49.85 to 15.33. Restoring DOS's per-corner palette shading on untextured lit faces brings those
-    errors to 7.48 and 14.18 respectively. Some roof texels and other surfaces still differ in both scenes.
+    errors to 7.48 and 14.18 respectively. In newer comparisons, the original's affine roof texture brings
+    playfield error from 7.17 to 0.59 in REC1 and from 13.82 to 0.75 in REC2. The right roof crop in REC2 has
+    99.23 % matching RGB channel values. Some roof edges and other surfaces still differ.
   - **Every mission crashes at start on one Windows 11 machine** (AMD Radeon RX 9070 XT; status 0xC0000005, access
     violation, campaign and Instant Action alike). Not reproduced; suspected the Direct3D 12 driver building the world
-    shaders. Workaround to try: Combat Variables -> GPU -> Vulkan. MERCS-MISSION.LOG in the installation folder holds
-    the mission's last messages.
+    shaders. Combat Variables → GPU → Vulkan selects the alternate backend. `MERCS-MISSION.LOG` in the installation
+    folder now records the backend and startup stage, including the shader being compiled during the probe.
   - **TRA1's instructor Catapult route still differs from DOS.** An earlier port run stalled on a dune. Traced in
     DOSBox (after v1.1.0, the four friendly AI records and the player's position watched over four minutes on
     autopilot at full throttle): the Thug, Bombardier
@@ -96,8 +98,22 @@ What is still open in the Mercenaries port, in plain language.
     the Crab enters large-laser range at 23.9 s and fires at 28.8 s after the first sampled frame. Two earlier
     in-range decisions reach weapon selection without reaching
     the line-of-sight check. A second OmarDell trace captures the two ready large lasers in slot order. A roll of 1
-    skips the first slot and 0 selects the next, which the native selector reproduces. DOS draws from a shared
-    127-entry random table. The port's random streams and the live first-shot timing still differ.
+    skips the first slot and 0 selects the next, which the native selector reproduces. The DOS profile now uses the
+    original shared 127-entry random table for target selection, weapon launches, damage, and the traced sound events.
+    Unmatched effect and combat events can still change the order of draws and the timing of later shots.
+  - **SPA3's opening combat.** With the same player loadout, seed and recorded DOS frame clock, the Commando's opening
+    three-weapon volley begins at tick 1838 in both engines. Its first laser has the same integer launch position and
+    velocity and strikes at tick 1882. The location damage and later missile impacts still vary across the replays.
+  - **BET4's rescue helicopter.** SAM aiming, rapid re-selection, projectile travel and damage use the DOS mission
+    clock. The helicopter keeps its previous pose through projectile impacts and debris bounces, then moves before the
+    objective check. One paired replay matches all 77,721 recorded shared random draws. In six of seven stationary
+    replays with player damage disabled, both engines announce the helicopter's loss on the same DOS tick. In the
+    seventh, the port announces it 4.5 seconds early.
+  - **BIG1's Atlas route.** An NPC selecting the parked Atlas as its target no longer powers it up in the DOS profile.
+    The Atlas can still wake through a group sighting. In one paired run it stays parked until the scripted order at
+    tick 33128 in both engines, then takes a different route around the industrial buildings and reaches the objective
+    about eight seconds earlier in the port. In a second run an earlier approach by the port's Jenner wakes the Atlas
+    through its group and the route diverges before the scripted order.
 
   Damage application has been compared hit by hit with DOS (v1.2.0, GRA1, about 1,400 hits) and matches; which weapon
   fired each hit was not logged, so per-weapon damage values are checked only against the port's weapon table.
@@ -110,11 +126,10 @@ What is still open in the Mercenaries port, in plain language.
 - **The full career has not been played by a person from start to finish.** Both careers are walked to the ending in
   every edition with recorded wins (every contract accepted, returned, debriefed and continued), and individual
   contracts, salvage, repairs and save exchange are tested; the missions after the first few have not been fought.
-- **Windows has been run only under Wine** (Vulkan, through Mesa's software Vulkan driver): the menus, movies,
-  registration, DropShip, Duty Roster, a career mission and Instant Action with their returns all work, and a mission
-  frame is pixel-identical to the Linux build. Direct3D 12 could not be checked: Wine 9's vkd3d cannot compile the
-  shaders, and the game now steps over to Vulkan by itself when that happens. On real Windows hardware neither
-  backend has been run yet.
+- **Windows graphics testing uses Wine 11.18 and Mesa's software renderer.** The menus, movies, registration,
+  DropShip, Duty Roster, a career mission, and Instant Action through mission return have been checked with Vulkan.
+  Both backends pass six renderer suites. Their TRA3 mission captures have 76,725 identical pixels out of
+  76,800. Native Windows graphics validation is pending.
 - **The latest cockpit motion fix** (accelerated looks) still needs a visual check on a Mac.
 - **MercNet multiplayer** is not implemented.
 - **Some original details are approximated:** the accelerated looks' near clipping is done differently from the

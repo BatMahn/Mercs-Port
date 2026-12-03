@@ -44,6 +44,7 @@ int main(int argc, char **argv)
         unsigned row, bad = 0;
         if (!s || !ac) { free(s); free(ac); return 2; }
         combat_set_weapon_profile(seq->dos ? COMBAT_PROFILE_DOS : COMBAT_PROFILE_RETAIL);
+        msim_dos_int = seq->dos;
         timing_unit(&s->player_unit, 1); timing_unit(&actor_unit, 0);
         memset(&mind, 0, sizeof mind);
         s->actors = ac; s->actor_count = 1; s->units = &actor_unit; s->armed = &armed;
@@ -79,10 +80,8 @@ int main(int argc, char **argv)
             float tick_error = fabsf(dt * COMBAT_TICKS_PER_S - (float)r->ticks);
             unsigned flags;
             int flag_bad, timer_bad;
-            /* The native consumer takes seconds, so e.g. 6 and 100 ticks do
-             * not round-trip exactly through its unchanged float conversion.
-             * Bound and report that error; do not normalize the consumer or
-             * claim parity for arbitrary fractional scheduling. */
+            /* Keep the captured delta for DOS and exercise the conversion
+             * used by the native Windows consumer with the same frame. */
             if (tick_error > 0.0001f) {
                 fprintf(stderr, "native tick conversion error too large: %d %.9g\n", r->ticks, tick_error); return 2;
             }
@@ -105,7 +104,11 @@ int main(int argc, char **argv)
                 s->player_aim_yaw = (float)r->yaw_q16 / 65536.0f;
                 actor_unit.narc_beacon = r->narc;
             }
+            s->fx_delta_ticks = r->ticks;
             combat_step(s, dt);
+            /* DOS updates the NPC lock inside that unit's callback, which
+             * the full mission step runs after the player's controller. */
+            if (seq->dos && seq->source_ai) dos_actor_weapons(s, 0);
             flags = (unsigned)(seq->source_ai ? mind.lock : s->player_lock) & 0x80c0u;
             timer = seq->source_ai ? mind.lock_ticks : s->player_lock_ticks;
             flag_bad = flags != r->flags;

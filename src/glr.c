@@ -13,6 +13,9 @@
 #define FLOATS_PER_VERTEX 13 /* pos3 normal3 uv2 color3 texsel1 edge1 */
 #define PACKED_FLOATS_PER_VERTEX 25 /* mesh13, sphere4, Titanium4, cockpit1, LOD2, map1 */
 
+typedef char glr_dos_light_limit_check[
+    sizeof(((rb_world_frame *)0)->u_dos_mlit) / sizeof(float[4]) == GLR_DOS_LOCAL_LIGHTS ? 1 : -1];
+
 #define GLR_LAYERS 2
 /* batches: 0..255 the surface slots, +0 untextured, +1 shadows, +2 unlit plain colours, then GLR_B0 + n the bank-0
  * bitmaps (colour type 3 billboards); textures: tex[0..255] surfaces, tex[256 + n] bank 0 */
@@ -91,7 +94,9 @@ struct glr {
     texture *const *ti_slots;               /* glr_set_titanium (the caller's array), NULL off */
     int    ti_camo[8];
     int    camo_set[8];   /* the mission's CAMO sets (glr_set_camo_sets) */
-    float *shd; int shd_n, shd_cap; rb_buf shd_vbo; float shd_k[3];   /* the DOS unit shadows (glr_set_dos_shadow) */
+    float *shd; int shd_n, shd_cap; rb_buf shd_vbo;
+    rb_tex shd_mask; int shd_w, shd_h, shd_row;
+    int shd_failed_w, shd_failed_h;
     float *dvn;   /* set_layer's scratch: one DOS object's vertex normals */
     texture *const *ti_bank0;               /* glr_set_titanium_extra: the Titanium bank-0 bitmaps (billboards) */
     glr_ti_shade ti_shade;                  /* glr_set_titanium_extra: the palette shade of its colour type 1 polygons */
@@ -125,7 +130,6 @@ struct glr {
     int    dome_n, dome_first[GLR_SLOTS], dome_count[GLR_SLOTS], dome_has[GLR_SLOTS];
     float *dots[GLR_LAYERS];   /* DOS one-corner polygons (the night stars, TRA3STAR) per layer: GL x, y, z, colour word */
     int    dots_n[GLR_LAYERS], dots_cap[GLR_LAYERS];
-    uint32_t dots_vbo;
     int   *dome_pfirst, *dome_pcount, *dome_pslot, dome_np;   /* per polygon, in the record's order */
     uint8_t dos_img[17][256][4];
     /* the main DOS frame's projection integers (glr_dos_project): rows x mantissas (2.29 x 16 bits), shifts, the eye
@@ -133,7 +137,7 @@ struct glr {
     int64_t dos_R[3][3];
     int     dos_sh[2], dos_vw, dos_vh, dos_ok, dos_ortho;
     uint32_t dos_zhw;   /* zoom (16.16) x the half width: the view's +0x94 (MW2.EXE 0x3ef30) */
-    int      dos_near4; /* the world's near plane, quarter cm, as at DOS's 640-wide view (see glr_draw) */
+    int      dos_near4; /* the world's near plane, in quarter cm */
     float   dos_eye[3];
     /* sprites (weapon effects) */
     rb_buf spr_vbo;
@@ -164,7 +168,7 @@ static void glr_draw_arrays(glr *r, int first, int count)
     if (count <= 0 || ((r->prog == RB_PROG_WORLD || r->prog == RB_PROG_WORLD_DOS) && count > INT_MAX / 2)) return;
     r->D.u_first = first;
     r->F.u_fbh = (float)rb_target_height();
-    rb_program(r->D.u_horizon ? RB_PROG_WORLD : r->prog);
+    rb_program(r->D.u_horizon || r->D.u_shadow < 0 ? RB_PROG_WORLD : r->prog);
     rb_uniforms(0, &r->F, sizeof r->F);
     rb_uniforms(1, &r->D, sizeof r->D);
     /* The world shader emits up to two near-clipped triangles per input
@@ -205,7 +209,7 @@ glr *glr_create(void)
     glr_set_camo_sets(r, NULL);
     glr_use_variant(r, 0);
     for (l = 0; l < GLR_LAYERS; l++) r->layer[l].vbo = rb_buf_new();
-    r->env_vbo = rb_buf_new(); r->dome_vbo = rb_buf_new(); r->dots_vbo = rb_buf_new(); r->spr_vbo = rb_buf_new(); r->shd_vbo = rb_buf_new();
+    r->env_vbo = rb_buf_new(); r->dome_vbo = rb_buf_new(); r->spr_vbo = rb_buf_new(); r->shd_vbo = rb_buf_new();
     for (k = 0; k < GLR_SLOTS * 4; k++) r->tex[k] = rb_tex_new();
     for (k = 0; k < GLR_SLOTS; k++) { r->tex_a[k] = rb_tex_new(); r->dome_tex[k] = rb_tex_new(); }
     for (k = 0; k < 2; k++) r->env_tex[k] = rb_tex_new();
@@ -224,7 +228,8 @@ void glr_destroy(glr *r)
     for (k = 0; k < 2; k++) rb_tex_delete(r->env_tex[k]);
     rb_tex_delete(r->map_palette); rb_tex_delete(r->dos_tex); rb_tex_delete(r->ptab_tex);
     rb_tex_delete(r->ground_flat); rb_tex_delete(r->sky_flat); rb_tex_delete(r->mercs_ground_tex);
-    rb_buf_delete(r->env_vbo); rb_buf_delete(r->dome_vbo); rb_buf_delete(r->dots_vbo); free(r->dots[0]); free(r->dots[1]); rb_buf_delete(r->spr_vbo); rb_buf_delete(r->shd_vbo); free(r->shd); free(r->dvn);
+    rb_tex_delete(r->shd_mask);
+    rb_buf_delete(r->env_vbo); rb_buf_delete(r->dome_vbo); free(r->dots[0]); free(r->dots[1]); rb_buf_delete(r->spr_vbo); rb_buf_delete(r->shd_vbo); free(r->shd); free(r->dvn);
     free(r->dome_v); free(r->dome_pfirst); free(r->dome_pcount); free(r->dome_pslot);
     free(r->par); free(r->palpar); free(r->palpar_vertices);
     for (l = 0; l < GLR_LAYERS; l++) {
@@ -248,6 +253,7 @@ static int g_billboards;   /* TEST ONLY: colour type 3 billboards in the last st
 
 static void upload_texture(glr *r, int slot, const texture *t);
 static void upload_alpha_reading(glr *r, int slot, const texture *t);
+static int shadow_reserve_face(glr *r, int corners);
 static void shadow_vertex(glr *r, float x, float y, float z);
 void glr_slot_frame(glr *r, int slot, const texture *t)
 {
@@ -978,6 +984,9 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                 const float *offset = r->dos && !model->extended && tk4 ? NULL : lift;
                 const float lx = offset ? offset[0] : 0.0f, ly = offset ? offset[1] : 0.0f, lz = offset ? offset[2] : 0.0f;
                 const int depth_bias = lift ? (int)lroundf(sqrtf(lift[0] * lift[0] + lift[1] * lift[1] + lift[2] * lift[2]) / 4.0f) : 0;
+                /* DOS drops the upward-facing polygon onto the ground (0x507b4). */
+                const int cast_shadow = r->dos && li == 1 && part->casts && r->shd_row &&
+                                        (wface ? face[1] : lface[1]) >= 0 && shadow_reserve_face(r, q->n);
                 for (j = 1; j + 1 < q->n; j++) {
                     int tri[3] = {0, j, j + 1};
                     float cy = cosf(part->yaw * 3.14159265f / 180.0f), sy = sinf(part->yaw * 3.14159265f / 180.0f);
@@ -1018,10 +1027,7 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                         /* Titanium: the model's own normal, unturned (mercsw 0x1002ecaa reads the vertex's +0x40 as made at
                          * load, 0x10003df0; 0x10004934 turns only positions and polygon normals), its length kept */
                         if (ti && !ti_world_normals) { f[3] = nx; f[4] = ny; f[5] = -nz; }
-                        /* the unit's shadow (0x507b4): the polygon's corners straight down to the ground (x, z kept) - one whose
-                         * normal points down (+0x18 < 0) casts none */
-                        if (r->dos && li == 1 && pass == 1 && part->casts && r->shd_k[0] > 0 && (wface ? face[1] : lface[1]) >= 0)
-                            shadow_vertex(r, f[0], part->cast_y, f[2]);
+                        if (cast_shadow) shadow_vertex(r, f[0], part->cast_y, f[2]);
                         f[6] = (float)v->a;
                         f[7] = (float)v->b;
                         if (batch >= GLR_TI && batch < GLR_TB) {   /* Titanium (mercsw 0x10001081, every textured kind via 0x10053280): a texture of
@@ -1056,10 +1062,12 @@ static int set_layer(glr *r, int li, const mech3d *m, const uint8_t palette[256]
                          * 1-pixel lines). Its fan start too, so the vertex stage grows it and dos_gouraud trims it to that walk */
                         if (r->dos && !model->extended && !tk4 && !part->tint && batch == GLR_SLOTS && poly_col[0] < 1.5f) f[11] = (float)(pfirst + 1);
                         if (tik == 1 && batch >= GLR_TI && batch < GLR_TB) f[11] = (float)-k2cls;   /* (textured kinds 5-7: their switch class) */
-                        /* For DOS types 5 and 6, mask 0x4 sits above the texture switch class and enables the dark-face flat fill. */
-                        if (r->dos && r->dos_dark_textures_flat && !model->extended && !part->tint &&
-                            batch < GLR_SLOTS && ((q->color >> 12) == 5 || (q->color >> 12) == 6))
-                            f[11] = (float)-(notex_cls | 4);
+                        if (r->dos && !model->extended && !part->tint && batch < GLR_SLOTS) {
+                            const int ty = q->color >> 12;
+                            /* DOS type 6 forces affine mapping (0x49a2b). Types 5 and 6 can fill very dark faces. */
+                            if (ty == 5 || ty == 6)
+                                f[11] = (float)-(notex_cls | (r->dos_dark_textures_flat ? 4 : 0) | (ty == 6 ? 8 : 0));
+                        }
                         if (batch < GLR_SLOTS && model->extended && !ti) {
                             /* the ATi Rage edition's path per colour type (ATi MW2.DLL dispatcher 0x100281f0 -> 0x1002dcb0, as
                              * 3Dfx 0x10026e80 -> 0x1002c880): its 4th argument (perspective) 1 for types 5, 6, 9, 10, 11 ->
@@ -1391,17 +1399,67 @@ int glr_set_actors(glr *r, const mech3d *m, const uint8_t palette[256][3],
     return set_layer(r, 1, m, palette, slots, camo, clan, 0);
 }
 
-void glr_set_dos_shadow(glr *r, const float k[3]) { if (r) { r->shd_k[0] = k ? k[0] : 0; r->shd_k[1] = k ? k[1] : 0; r->shd_k[2] = k ? k[2] : 0; } }
+void glr_set_dos_shadow(glr *r, int row) { if (r) r->shd_row = row > 0 && row < 16 ? row : 0; }
+static int shadow_reserve_face(glr *r, int corners)
+{
+    /* A failed allocation skips the entire polygon, keeping the existing
+     * triangle list aligned for any subsequent faces. */
+    const int vertices = 3 * (corners - 2);
+    if (vertices > INT_MAX - r->shd_n) return 0;
+    const int needed = r->shd_n + vertices;
+    if (needed <= r->shd_cap) return 1;
+    int cap = r->shd_cap && r->shd_cap <= INT_MAX / 2 ? 2 * r->shd_cap : 3072;
+    if (cap < needed) cap = needed;
+    if ((size_t)cap > SIZE_MAX / (3 * sizeof *r->shd)) return 0;
+    float *g = realloc(r->shd, (size_t)cap * 3 * sizeof *g);
+    if (!g) return 0;
+    r->shd = g;
+    r->shd_cap = cap;
+    return 1;
+}
+
 static void shadow_vertex(glr *r, float x, float y, float z)
 {
-    if (r->shd_n == r->shd_cap) {
-        int cap = r->shd_cap ? 2 * r->shd_cap : 3072;
-        float *g = realloc(r->shd, (size_t)cap * 3 * sizeof *g);
-        if (!g) return;
-        r->shd = g; r->shd_cap = cap;
-    }
-    r->shd[r->shd_n * 3] = x; r->shd[r->shd_n * 3 + 1] = y; r->shd[r->shd_n * 3 + 2] = z;
+    float *vertex = r->shd + (size_t)r->shd_n * 3;
+    vertex[0] = x;
+    vertex[1] = y;
+    vertex[2] = z;
     r->shd_n++;
+}
+
+void glr_add_dos_shadow_caster(glr *r, const mech3d_part *part, float ground_y)
+{
+    if (!r->dos || !r->shd_row || part->hidden) return;
+    const int object = wtb_lod_select_q16(&part->model, 0, 65536);
+    if (object < 0) return;
+    const wtb_object *o = &part->model.objects[object];
+    const float yaw = part->yaw * 3.14159265f / 180.0f;
+    const float cosine = cosf(yaw), sine = sinf(yaw);
+    const float yaw_matrix[9] = {cosine, 0, sine, 0, 1, 0, -sine, 0, cosine};
+    const float *rotation = part->has_rot ? part->rot : yaw_matrix;
+
+    for (int i = 0; i < o->poly_count; i++) {
+        const wtb_poly *q = &o->polys[i];
+        int32_t normal[3];
+        if (q->n < 3 || wtb_mercs_normal_q29(o, q, normal) != 0) continue;
+        /* The WTB constructor stores the negated cross product. Match
+         * set_layer's upward-facing shadow polygons after posing. */
+        if (rotation[3] * (float)normal[0] + rotation[4] * (float)normal[1] + rotation[5] * (float)normal[2] > 0) continue;
+        if (!shadow_reserve_face(r, q->n)) continue;
+        float xz[WTB_MAX_POLY_VERTS][2];
+        for (int j = 0; j < q->n; j++) {
+            const wtb_vertex *v = &o->verts[q->idx[j]];
+            const float x = (float)v->x, y = (float)v->y, z = (float)v->z;
+            xz[j][0] = rotation[0] * x + rotation[1] * y + rotation[2] * z;
+            xz[j][1] = -(rotation[6] * x + rotation[7] * y + rotation[8] * z);
+        }
+        for (int j = 1; j + 1 < q->n; j++) {
+            const int tri[3] = {0, j, j + 1};
+            for (int k = 0; k < 3; k++)
+                shadow_vertex(r, xz[tri[k]][0] + (float)part->pos[0], ground_y,
+                              xz[tri[k]][1] - (float)part->pos[2]);
+        }
+    }
 }
 void glr_set_camo_sets(glr *r, const int camo[8])
 {
@@ -1819,8 +1877,8 @@ void glr_set_dos_dark_textures_flat(glr *r, int enabled)
     r->dos_dark_textures_flat = enabled;
 }
 
-static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h);
-void glr_draw(glr *r, const glr_view *v, int w, int h) { draw_view(r, v, 0, 0, w, h); }
+static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, int auxiliary);
+void glr_draw(glr *r, const glr_view *v, int w, int h) { draw_view(r, v, 0, 0, w, h, 0); }
 
 /* Draw into the window rectangle x, y (from the bottom left), w x h: a cockpit viewport (rear / down view). */
 /* The DOS cockpit set's draw order (MW2.EXE): each polygon facing the eye (0x3e1de; glview culls the same way) has its
@@ -1953,6 +2011,7 @@ sign:
 int32_t glr_dos_sin(int32_t a) { return dos_sin(a); }
 int32_t glr_dos_cos(int32_t a) { return dos_cos(a); }
 int32_t glr_dos_atan2(int32_t a, int32_t b) { return dos_atan2(a, b); }
+int32_t glr_dos_pixel_aspect(int width) { return width == 320 ? 0xd555 : 0xffff; }
 static void dos_cam_rows(float yaw_deg, float pitch_deg, int64_t rows[3][3])
 {
     int32_t a = (int32_t)lrint(-(double)pitch_deg * 65536.0), b = (int32_t)lrint((double)yaw_deg * 65536.0), m[9];
@@ -1987,7 +2046,7 @@ static int dos_pq64(int64_t c, int s, int64_t z) { return (int)((dos_rdiv(c * ((
  * one row above the 3D vertices' 0x3dfb7 (centre - q). Returns 1 in front and inside the view (x0..x1, y0..y1), 0 if
  * not, -1 without a DOS frame. p: GL coordinates (as the vertices); z: the camera z (quarter cm) */
 void glr_dos_view(const glr *r, uint32_t *zhw, int *w, int *h) { *zhw = r->dos_zhw; *w = r->dos_vw; *h = r->dos_vh; }
-int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz)
+static int dos_project_point(const glr *r, const float p[3], int *sx, int *sy, int *sz, int hud)
 {
     int64_t d[3], c[3];
     int k, z, beh;
@@ -2006,8 +2065,50 @@ int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz)
     if (r->dos_ortho > 0) { beh = c[2] <= 0; z = r->dos_ortho; }
     else if (beh) z = z < 0 ? -z : z == 0 ? 1 : z;
     *sx = cx + dos_pq64(c[0], r->dos_sh[0], z);
-    *sy = (r->dos_vh - 1) - (dos_pq64(c[1], r->dos_sh[1], z) + cy);
+    *sy = (hud ? r->dos_vh - 1 - cy : cy) - dos_pq64(c[1], r->dos_sh[1], z);
     return !beh && *sx >= 0 && *sx <= r->dos_vw - 1 && *sy >= 0 && *sy <= r->dos_vh - 1;
+}
+
+int glr_dos_project(const glr *r, const float p[3], int *sx, int *sy, int *sz)
+{
+    return dos_project_point(r, p, sx, sy, sz, 1);
+}
+
+static void dos_draw_points(glr *r, const glr_view *v, int w, int h)
+{
+    static const int corner[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+    const int n = r->dots_n[0] + r->dots_n[1];
+    const int size = v->dos_resolution ? 1 : (h + 240) / 480;
+    const int span = size > 0 ? size : 1;
+    size_t offset;
+    int vertices = 0;
+    float *out = rb_stream((size_t)n * 6 * 7 * sizeof *out, &offset);
+    if (!out) return;
+
+    for (int layer = 0; layer < GLR_LAYERS; layer++) {
+        for (int i = 0; i < r->dots_n[layer]; i++) {
+            const float *point = r->dots[layer] + (size_t)i * 4;
+            const unsigned color = (unsigned)point[3];
+            int x, y;
+            if (color == 0x1000u) continue;   /* MW2.EXE 0x4b59e leaves this point transparent. */
+            if (dos_project_point(r, point, &x, &y, NULL, 0) != 1) continue;
+            const uint8_t *rgb = r->dos_img[16][(color >> 4) & 255u];
+            for (int j = 0; j < 6; j++, vertices++, out += 7) {
+                out[0] = 2.0f * (float)(x + corner[j][0] * span) / (float)w - 1.0f;
+                out[1] = 1.0f - 2.0f * (float)(y + corner[j][1] * span) / (float)h;
+                out[2] = 0.5f;
+                out[3] = 1.0f;
+                for (int channel = 0; channel < 3; channel++) out[4 + channel] = (float)rgb[channel] / 255.0f;
+            }
+        }
+    }
+    rb_program(RB_PROG_PARTICLE);
+    rb_vertex(0, RB_STREAM, offset);
+    rb_blend(RB_BLEND_OFF);
+    rb_depth_test(0); rb_depth_write(0);
+    rb_draw(0, vertices);
+    rb_depth_write(1); rb_depth_test(1);
+    rb_program(r->prog);
 }
 static void dos_qsort(int *id, int *key, int lo, int hi)   /* 0x3cea0, element by element */
 {
@@ -2077,6 +2178,80 @@ static void dos_pit_ranks(const glr *r, const int64_t R[3][3], const float eye_g
     }
     if (nl > 1) dos_qsort(id, key, 0, nl - 1);
     for (k = 0; k < nl; k++) ranks[id[k]] = k;
+}
+
+/* MW2.EXE 0x3ef30 normalizes the 16.16 focal length to a mantissa and shift.
+ * Y uses rounded zoom times the video driver's scale (0xd555 for MCGA, 0xffff for VESA). */
+static void dos_set_projection(glr *r, const glr_view *v, const float proj[16], const float view[16],
+                               const float eye[3], int w, int h, unsigned dos_y_scale, int fixed_projection)
+{
+    uint32_t hw = (uint32_t)w >> 1, zoom = (uint32_t)(proj[0] * 65536.0f + 0.5f), ms[2]; int sh2[2], k3, c3;
+    uint64_t val[2];
+    int64_t rows[3][3], R[3][3];
+    if (zoom > 0x100000u) zoom = 0x100000u;
+    if (zoom < 0x8000u) zoom = 0x8000u;
+    if (hw < 1) hw = 1;
+    val[0] = (uint64_t)zoom * hw;
+    val[1] = (uint64_t)dos_round16((uint64_t)zoom * dos_y_scale) * hw;
+    for (k3 = 0; k3 < 2; k3++) {
+        int t = 31;
+        uint32_t lo = (uint32_t)val[k3];
+        while (t > 0 && !(lo >> t)) t--;
+        sh2[k3] = 2; ms[k3] = lo;
+        if (t > 15) { sh2[k3] = t - 13; ms[k3] = (uint32_t)(val[k3] >> (t - 15)); }
+    }
+    if (v->free_cam && v->look_rot_ok && v->ortho_w <= 0) {
+        for (k3=0;k3<3;k3++) for(c3=0;c3<3;c3++)
+            rows[k3][c3]=(int64_t)llrint((double)v->look_rot[c3*3+k3]*536870912.0);
+    }
+    else if (v->free_cam) dos_cam_rows(v->look_yaw, v->look_pitch, rows);
+    else for (c3 = 0; c3 < 3; c3++) {   /* (other cameras: the view's rows, game coordinates) */
+        rows[0][c3] = (int64_t)llrint((c3 == 2 ? -view[8] : view[c3 * 4]) * 536870912.0);
+        rows[1][c3] = (int64_t)llrint((c3 == 2 ? -view[9] : view[c3 * 4 + 1]) * 536870912.0);
+        rows[2][c3] = (int64_t)llrint((c3 == 2 ? view[10] : -view[c3 * 4 + 2]) * 536870912.0);
+    }
+    for (c3 = 0; c3 < 3; c3++) {   /* 0x3ece0: the x and y rows x the mantissas (round16) */
+        R[0][c3] = dos_round16((int64_t)ms[0] * rows[0][c3]);
+        R[1][c3] = dos_round16((int64_t)ms[1] * rows[1][c3]);
+        R[2][c3] = rows[2][c3];
+    }
+    r->dos_ortho = v->ortho_w > 0 ? (int)fmaxf(1.0f, floorf(v->ortho_w / (float)(w > 0 ? w : 1))) : 0;
+    if (r->dos_ortho) {
+        /* 0x12f22 sets the orthographic mantissas and both shifts to 3.
+         * 0x131bc still divides both axes by the same map scale. */
+        for (c3 = 0; c3 < 3; c3++) {
+            R[0][c3] = dos_round16(8192 * rows[0][c3]);
+            R[1][c3] = dos_round16((int64_t)(dos_y_scale >> 3) * rows[1][c3]);
+        }
+        sh2[0] = sh2[1] = 3;
+    }
+    r->F.u_dos_ortho = r->dos_ortho;
+    U3(r->F.u_dos_eye, eye[0], eye[1], eye[2]);
+    U3(r->F.u_dos_rx, (float)((double)R[0][0] / 134217728.0), (float)((double)R[0][1] / 134217728.0), (float)((double)R[0][2] / 134217728.0));
+    U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
+    U3(r->F.u_dos_rz, (float)((double)R[2][0] / 134217728.0), (float)((double)R[2][1] / 134217728.0), (float)((double)R[2][2] / 134217728.0));
+    U2(r->F.u_dos_ps, sh2[0], sh2[1]);
+    for (c3 = 0; c3 < 3; c3++) {   /* (the exact integers: the shader's camera transform as 0x4cc58 does it) */
+        r->F.u_dos_ri[c3][0] = (int32_t)R[c3][0]; r->F.u_dos_ri[c3][1] = (int32_t)R[c3][1]; r->F.u_dos_ri[c3][2] = (int32_t)R[c3][2]; r->F.u_dos_ri[c3][3] = 0;
+    }
+    r->F.u_dos_ri[3][0] = (int32_t)floorf(eye[0] + 0.5f); r->F.u_dos_ri[3][1] = (int32_t)floorf(eye[1] + 0.5f);
+    r->F.u_dos_ri[3][2] = (int32_t)floorf(-eye[2] + 0.5f); r->F.u_dos_ri[3][3] = 0;
+    memcpy(r->dos_R, R, sizeof r->dos_R);   /* (glr_dos_project: the HUD's markers through the same integers) */
+    r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
+    r->dos_zhw = (uint32_t)((uint64_t)zoom * hw);
+    r->F.u_dos_zhw = (int32_t)r->dos_zhw;
+    /* the world polygons' near (0x504c1 -> 0x49fbc: +0x3c x 4, 0x4e1d0; the cockpit sets 8 for its own draw, 0x10626):
+     * (zoom x half width >> 17) + 1 cm. At a native window size use the original 640-wide reference
+     * so wide windows keep the foreground terrain. Fixed and auxiliary views use their actual viewport width. */
+    uint32_t near_hw = fixed_projection ? hw : 320u;
+    r->dos_near4 = (int)((((uint64_t)zoom * near_hw >> 17) + 1) * 4);
+    r->F.u_dos_near = r->dos_near4;
+    memcpy(r->dos_eye, eye, sizeof r->dos_eye);
+    if (r->pit_n > 0) {   /* the cockpit set's draw order */
+        int rk[GLR_PIT_MAX];
+        dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, rk);
+        { int pi; for (pi = 0; pi < r->pit_n; pi++) r->F.u_pit_rank4[pi >> 2][pi & 3] = rk[pi]; };
+    }
 }
 
 /* 3Dfx: an alpha-flag polygon on this texture reads mw2.mip (0x1002c880 -> 0x100669f0): the engine fills the file at its
@@ -2260,15 +2435,84 @@ static void alpha_pass(glr *r, const glr_view *v, const float view[16], const fl
     r->D.u_alpha = 1.0f;
 }
 
-static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
+static void view_region(const glr_view *v, int x0, int y0, int w, int h)
+{
+    rb_viewport(x0, y0, w, h);
+    if (v->clip[2] > 0 && v->clip[3] > 0) rb_scissor(1, v->clip[0], v->clip[1], v->clip[2], v->clip[3]);
+    else rb_scissor(1, x0, y0, w, h);
+}
+
+static int dos_shadow_mask(glr *r, const glr_view *v, const float mvp[16], const float view[16],
+                           int x0, int y0, int w, int h, int solid)
+{
+    if (!r->shd_row || r->shd_n < 3 || v->no_shadows || v->ortho_w > 0) return 0;
+    /* The stock shadow table leaves the flat ground index unchanged. */
+    int flat = v->flat_ground || v->notex_world || !r->mercs_ground_config.mode || !r->mercs_ground_tex;
+    int ground = v->dos_ground_index;
+    if (!solid && flat && ground >= 0 && ground < 256 && r->dos_img[r->shd_row][ground][0] == ground) return 0;
+    if (!r->shd_mask || r->shd_w < w || r->shd_h < h) {
+        if (r->shd_failed_w == w && r->shd_failed_h == h) return 0;
+        rb_tex mask = rb_target_try_new(w, h, 0);
+        if (!mask) {
+            r->shd_failed_w = w;
+            r->shd_failed_h = h;
+            return 0;
+        }
+        rb_tex_delete(r->shd_mask);
+        r->shd_mask = mask;
+        r->shd_w = w;
+        r->shd_h = h;
+    }
+    if ((size_t)r->shd_n > SIZE_MAX / (FLOATS_PER_VERTEX * sizeof(float))) return 0;
+    float *mesh = malloc((size_t)r->shd_n * FLOATS_PER_VERTEX * sizeof *mesh);
+    if (!mesh) return 0;
+    float *end = mesh;
+    for (int i = 0; i < r->shd_n; i++) {
+        const float *xyz = r->shd + i * 3;
+        end = env_vertex(end, xyz[0], xyz[1], xyz[2], 0, 1, 0, 0, 0);
+    }
+    int uploaded = glr_upload_aux(r->shd_vbo, mesh, (size_t)r->shd_n);
+    free(mesh);
+    if (uploaded != 0) return 0;
+
+    const rb_tex target = rb_current_target();
+    const float empty[4] = {0, 0, 0, 0};
+    rb_texture(2, 0);
+    rb_target(r->shd_mask);
+    rb_viewport(0, 0, w, h);
+    rb_scissor(1, 0, 0, w, h);
+    rb_clear(empty, 1, 0);
+    rb_depth_test(0);
+    rb_depth_write(0);
+    rb_blend(RB_BLEND_ADD);
+    UV(r->F.u_mvp, mvp, 16);
+    UV(r->F.u_view, view, 16);
+    rb_storage(r->shd_vbo);
+    r->D.u_shadow = -1;
+    glr_draw_arrays(r, 0, r->shd_n);
+    r->D.u_shadow = 0;
+    rb_target(target);
+    view_region(v, x0, y0, w, h);
+    rb_depth_test(1);
+    rb_depth_write(1);
+    rb_blend(RB_BLEND_OFF);
+    rb_texture(2, r->shd_mask);
+    return solid ? 2 : r->shd_row + 2;   /* mode 2 fills the mask with palette entry zero */
+}
+
+static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, int auxiliary)
 {
     float proj[16], view[16], mvp[16], eye[3], L[3], ll, dist;
     float cockpit_projection[16], depth_remap[4] = {1, 0, 1, 0};
-    int shared_depth = 0;
+    int shared_depth = 0, shadow = 0;
     float yaw = v->yaw * 3.14159265f / 180.0f, pitch = v->pitch * 3.14159265f / 180.0f;
     int s;
     int minf = v->bilinear ? RB_LINEAR_MIPMAP_LINEAR : RB_NEAREST, magf = v->bilinear ? RB_LINEAR : RB_NEAREST;
     int eminf, emagf;
+    const int fixed_dos_projection = r->dos && (v->dos_resolution || auxiliary);
+    const unsigned dos_y_scale = (unsigned)glr_dos_pixel_aspect(v->dos_resolution);
+    const int dos_haze_width = auxiliary && r->dos_ok ? r->dos_vw : w;
+    const float aspect = (float)w / (float)(h > 0 ? h : 1);
     const float ground_fog_mode = r->mercs_ground_config.mode
         ? (v->ti_fog_vtx == 2 ? 3.0f : 1.0f) : (v->ti_fog_vtx == 2 ? -2.0f : 0.0f);
     if (v->tex_min) minf = (int)v->tex_min;   /* an edition's own filtering */
@@ -2301,8 +2545,9 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         }
         dist = 1200.0f; /* inherited world near=60 cm; accelerated Mercs cockpit vertices use their own verified 8 cm near */
     }
-    perspective(proj, v->vfov, (float)w / (float)(h > 0 ? h : 1), dist * (v->use_target ? 0.01f : 0.05f),
+    perspective(proj, v->vfov, fixed_dos_projection ? 4.0f / 3.0f : aspect, dist * (v->use_target ? 0.01f : 0.05f),
                 (r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2));
+    if (fixed_dos_projection) proj[5] = proj[0] * aspect * ((float)dos_y_scale / 65536.0f);
     if (v->ortho_w > 0) {   /* x, y scaled to the width, depth over 0..2e6 */
         /* Mercs DOS 0x12df0 truncates range/window-width to whole cm per
          * pixel; 0x131bc divides x/y by that constant, never by depth. */
@@ -2311,6 +2556,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         float hw = units * (float)w * 0.5f, hh = units * (float)h * 0.5f, zn = 1.0f, zf = 2.0e6f;
         memset(proj, 0, sizeof proj);
         proj[0] = 1.0f / hw; proj[5] = 1.0f / hh; proj[10] = -2.0f / (zf - zn); proj[14] = -(zf + zn) / (zf - zn); proj[15] = 1.0f;
+        if (r->dos) proj[5] *= (float)(dos_y_scale >> 3) / 8192.0f;
     }
     perspective(cockpit_projection, v->vfov, (float)w / (float)(h > 0 ? h : 1), 8.0f,
                 r->env_has[0] ? 2.0e6f : dist * 4.0f + r->radius * 2);
@@ -2339,13 +2585,12 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         view[14]=cr[2]*v->eye[0]+cr[5]*v->eye[1]+cr[8]*v->eye[2]; view[15]=1;
     }
     mat_mul(mvp, proj, view);
+    if (r->dos) dos_set_projection(r, v, proj, view, eye, w, h, dos_y_scale, fixed_dos_projection);
 
     ll = sqrtf(v->light[0] * v->light[0] + v->light[1] * v->light[1] + v->light[2] * v->light[2]);
     for (s = 0; s < 3; s++) L[s] = v->light[s] / (ll > 0 ? ll : 1);
 
-    rb_viewport(x0, y0, w, h);
-    if (x0 || y0) { rb_scissor(1, x0, y0, w, h); }
-    if (v->clip[2] > 0 && v->clip[3] > 0) { rb_scissor(1, v->clip[0], v->clip[1], v->clip[2], v->clip[3]); }
+    view_region(v, x0, y0, w, h);
     {
         float clear[4] = {0, 0, 0, 1};
         if (!v->wire && !v->solo && !v->satellite) memcpy(clear, v->sky_color, 3 * sizeof(float));
@@ -2372,9 +2617,13 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
      * independent of the preceding world pass's object-culling distance. */
     r->F.u_far = 0.0f;
     {
+        const int divisor = (v->lod_quality == 2 ? 2 : 1) * 160;
         float focal = (float)h * 0.5f / tanf(v->vfov * 3.14159265f / 360.0f);
-        float scale = focal / ((float)(v->lod_quality == 2 ? 2 : 1) * 160.0f);
-        int32_t q16 = (int32_t)(fminf(scale, 32767.0f) * 65536.0f);
+        float scale = focal / (float)divisor;
+        /* MW2.EXE 0x4e460 divides the horizontal 16.16 focal length.
+         * At 320 x 200, the vertical focal length includes the VGA pixel aspect. */
+        int32_t q16 = r->dos && v->ortho_w <= 0 ? (int32_t)(r->dos_zhw / (uint32_t)divisor)
+                                                : (int32_t)(fminf(scale, 32767.0f) * 65536.0f);
         r->F.u_lod_q16 = q16 > 0 ? q16 : 1;
         r->F.u_lod_float = v->ti_fog_vtx == 1 ? scale : 0.0f;
     }
@@ -2383,6 +2632,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     r->F.u_dsign = r->dsign;
     r->F.u_pfade = 0;
     r->D.u_horizon = 0;
+    r->D.u_shadow = 0;
     r->D.u_mga_lod = 0;
     r->D.u_alpha = 1.0f;
     r->D.u_blend = 0;
@@ -2469,6 +2719,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             static const float QX[4] = {-1, 1, 1, -1}, QY[4] = {-1, -1, 1, 1};
             for (c = 0; c < 6; c++) { int k = QUAD[c]; f = env_vertex(f, QX[k], QY[k], 0.999f, 0, 0, 0, 0, 0); }
         }
+        if (r->dos) shadow = dos_shadow_mask(r, v, mvp, view, x0, y0, w, h, auxiliary);
         rb_storage(r->env_vbo);
            /* Auxiliary packed vertices carry cockpit id 0. */
 
@@ -2481,75 +2732,34 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
              * Rebuilding right/up from world-up discards fall-camera roll. */
             float Rv[3] = {view[0],view[4],view[8]};
             float Uv[3] = {view[1],view[5],view[9]};
-            float Fv[3] = {-view[2],-view[6],-view[10]}, fy;
-            fy = (float)h * 0.5f / tanf(v->vfov * 3.14159265f / 360.0f);
+            float Fv[3] = {-view[2],-view[6],-view[10]};
+            float fy = fixed_dos_projection ? proj[5] * (float)h * 0.5f
+                                            : (float)h * 0.5f / tanf(v->vfov * 3.14159265f / 360.0f);
+            float fx = fixed_dos_projection ? proj[0] * (float)w * 0.5f : fy;
 
             rb_texture(1, r->dos_tex);
 
             UV(r->F.u_mvp, ident, 16);
             UV(r->F.u_view, ident, 16);
             UV(r->F.u_hz_r, Rv, (1) * 3); UV(r->F.u_hz_u, Uv, (1) * 3); UV(r->F.u_hz_f, Fv, (1) * 3);
-            U4(r->F.u_hz_c, (float)x0 + (float)w * 0.5f, (float)y0 + (float)h * 0.5f, fy, fy);
-            r->F.u_hz_band = v->dos_band * (float)w / 320.0f;   /* 0x14950: the height in 320-wide pixels */
+            U4(r->F.u_hz_c, (float)x0 + (float)w * 0.5f, (float)y0 + (float)h * 0.5f, fx, fy);
+            /* 0x14d32 sets the haze thickness for the full display once. */
+            r->F.u_hz_band = v->dos_band * (float)dos_haze_width / 320.0f;
             U2(r->F.u_hz_x, (float)x0, (float)(x0 + w));
             r->F.u_hz_smooth = v->dos_sky_smooth;
             U3(r->F.u_hz_indices, (float)v->dos_sky_index, 126.0f, (float)v->dos_ground_index);
+            U2(r->F.u_vpo, (float)x0, (float)y0);
+            U2(r->F.u_vp, (float)w, (float)h);
             r->D.u_horizon = 1;
+            r->D.u_shadow = shadow;
             rb_depth_test(0); rb_depth_write(0);
             glr_draw_arrays(r, 42, 6);
             rb_depth_write(1); rb_depth_test(1);
             r->D.u_horizon = 0;
-            if (r->dots_n[0] + r->dots_n[1] > 0 && v->ortho_w <= 0 && !v->wire) {
-                /* the one-corner polygons (TRA3STAR's stars, 25-35 km out): one DOS pixel each (a square one 480-line
-                 * pixel across, so the same size on any window), the colour word's flat index through the world's
-                 * haze, drawn straight after the backdrop without depth - everything nearer covers them, as the
-                 * original's far-to-near painting does */
-                static float *dv;
-                static int dcap;
-                float dview[16], dproj[16], dmvp[16], *f;
-                const float px = tanf(v->vfov * 3.14159265f / 360.0f) / 480.0f;
-                int k, c, nq = 0, nd = r->dots_n[0] + r->dots_n[1];
-                if (dcap < nd) { free(dv); dcap = nd; dv = malloc((size_t)dcap * 6 * FLOATS_PER_VERTEX * sizeof *dv); }
-                if (dv) {
-                    static const int QUAD6[6] = {0, 1, 2, 0, 2, 3};
-                    static const float SX[4] = {-1, 1, 1, -1}, SY[4] = {-1, -1, 1, 1};
-                    f = dv;
-                    for (k = 0; k < nd; k++) {
-                        const float *d = k < r->dots_n[0] ? r->dots[0] + (size_t)k * 4 : r->dots[1] + (size_t)(k - r->dots_n[0]) * 4;
-                        float rel[3] = {d[0] - eye[0], d[1] - eye[1], d[2] - eye[2]};
-                        float dist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]), hs = dist * px;
-                        int cw = (int)d[3];
-                        if (dist <= 0) continue;
-                        for (c = 0; c < 6; c++) {
-                            int q4 = QUAD6[c];
-                            float *st = f;
-                            f = env_vertex(f, rel[0] + (SX[q4] * Rv[0] + SY[q4] * Uv[0]) * hs,
-                                              rel[1] + (SX[q4] * Rv[1] + SY[q4] * Uv[1]) * hs,
-                                              rel[2] + (SX[q4] * Rv[2] + SY[q4] * Uv[2]) * hs, 0, 1, 0, 0, 0);
-                            st[8] = 0; st[9] = (float)((cw >> 4) & 0xff); st[10] = 0;
-                        }
-                        nq++;
-                    }
-                    memcpy(dview, view, sizeof dview); dview[12] = dview[13] = dview[14] = 0;
-                    perspective(dproj, v->vfov, (float)w / (float)(h > 0 ? h : 1), 100.0f, 2.0e8f);
-                    mat_mul(dmvp, dproj, dview);
-                    rb_storage(r->dots_vbo);
-                    glr_upload_aux(r->dots_vbo, dv, (size_t)nq * 6);
-                    UV(r->F.u_mvp, dmvp, 16);
-                    UV(r->F.u_view, dview, 16);
-                    r->F.u_fog_density = fog_k(v->fog_density);
-                    U4(r->F.u_tifog, v->ti_fog[0], v->ti_fog[1], (float)v->ti_fog_vtx, v->ti_fog[2]);
-                    r->F.u_dos = 1;
-                    r->D.u_textured = 0;
-                    r->D.u_unlit = 1;
-                    rb_depth_test(0); rb_depth_write(0);
-                    glr_draw_arrays(r, 0, nq * 6);
-                    rb_depth_write(1); rb_depth_test(1);
-                    r->D.u_textured = 1;
-                    r->F.u_dos = 0;
-                    rb_storage(r->env_vbo);
-                }
-            }
+            r->D.u_shadow = 0;
+            /* TRA3STAR's one-corner polygons occupy one pixel in the original video modes. */
+            if (r->dots_n[0] + r->dots_n[1] > 0 && v->ortho_w <= 0)
+                dos_draw_points(r, v, w, h);
         }
         if (r->env_has[1] && !r->dos) {
             /* Rotation-only view so the tent stays centered on the eye,
@@ -2647,7 +2857,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
             }
         }
         if (r->mercs_ground_config.mode && r->mercs_ground_tex &&
-            !(r->dos && (v->flat_ground || v->notex_world))) {
+            !(r->dos && (auxiliary || v->flat_ground || v->notex_world))) {
             mercs_ground_vertex vertices[MERCS_GROUND_MAX_VERTICES];
             float data[MERCS_GROUND_MAX_VERTICES * FLOATS_PER_VERTEX], *p = data;
             float game_eye[3] = {eye[0], eye[1], -eye[2]};
@@ -2683,40 +2893,13 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
              * write in the DOS look: later bands still paint over earlier ones in order. */
             rb_depth_func(RB_LEQUAL);
             if (r->dos) rb_depth_write(0);
+            r->D.u_shadow = shadow;
             glr_draw_arrays(r, 0, n);
+            r->D.u_shadow = 0;
             if (r->dos) rb_depth_write(1);
             rb_depth_func(RB_LESS);
             r->F.u_dos = 0;
             r->D.u_tilit = 0;
-            if (r->dos && r->shd_k[0] > 0 && r->shd_n >= 3 && v->ortho_w <= 0 && !v->wire && !v->no_shadows) {
-                /* the units' shadows on the ground (0x5091b / 0x50938: each projected polygon filled through LUMA row
-                 * `shadowtable`, so overlaps darken again): a multiply by the row's darkening, over the ground only (its
-                 * depth: no depth write, so units and buildings drawn later cover them) */
-                float *sd = malloc((size_t)r->shd_n * FLOATS_PER_VERTEX * sizeof *sd), *q = sd;
-                int i;
-                if (sd) {
-                    for (i = 0; i < r->shd_n; i++) {
-                        float *st = q;
-                        q = env_vertex(q, r->shd[i * 3], r->shd[i * 3 + 1], r->shd[i * 3 + 2], 0, 1, 0, 0, 0);
-                        st[8] = r->shd_k[0]; st[9] = r->shd_k[1]; st[10] = r->shd_k[2];
-                    }
-                    rb_storage(r->shd_vbo);
-                    glr_upload_aux(r->shd_vbo, sd, (size_t)r->shd_n);
-                    free(sd);
-                    r->F.u_fog_density = 0;
-                    U4(r->F.u_tifog, 0, 0, 0, 1);
-                    r->D.u_textured = 0; r->D.u_unlit = 1;
-                    rb_blend(RB_BLEND_MUL);
-                    rb_depth_write(0);
-                    rb_depth_bias(1, -1.0f, -2.0f);
-                    glr_draw_arrays(r, 0, r->shd_n);
-                    rb_depth_bias(0, 0, 0);
-                    rb_depth_write(1);
-                    rb_blend(RB_BLEND_OFF);
-                    r->D.u_textured = 1; r->D.u_unlit = r->dos;
-                    rb_storage(r->env_vbo);
-                }
-            }
         } else if (r->env_has[0] && !r->dos && !r->mercs_ground_config.mode) {
             UV(r->F.u_depth_remap, depth_remap, (1) * 4);
             r->F.u_shared_depth = shared_depth;
@@ -2763,7 +2946,10 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         rb_texture(1, r->dos_tex);
 
         r->F.u_dos = v->wire ? 0 : 1;
-        /* an explosion takes the light (0x51060: moved to the blast, the ambient 10 lower) */
+        /* Convert the DOS draw key from quarter centimeters to the same
+         * clip depth used by the world and its effects. */
+        U2(r->F.u_depth_remap, -proj[10], 4.0f * proj[14]);
+        /* An explicit main light override uses the accelerated explosion-light settings. */
         const int camera_light = v->dos_lpos[0] == 888888.0f && v->dos_lpos[1] == 888888.0f && v->dos_lpos[2] == 888888.0f;
         const int no_light = v->dos_lpos[0] == 999999.0f && v->dos_lpos[1] == 999999.0f && v->dos_lpos[2] == 999999.0f;
         if (v->point_light) UV(r->F.u_dos_lpos, v->light_pos, (1) * 3);   /* (already in GL coordinates, as u_lpos) */
@@ -2772,7 +2958,8 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         r->F.u_dos_amb = v->point_light ? v->dos_amb - 10.0f : v->dos_amb;
         {
             int i;
-            r->F.u_dos_mlit_n = v->dos_mlit_n < 0 ? 0 : v->dos_mlit_n > 4 ? 4 : v->dos_mlit_n;
+            r->F.u_dos_mlit_n = v->dos_mlit_n < 0 ? 0 :
+                v->dos_mlit_n > GLR_DOS_LOCAL_LIGHTS ? GLR_DOS_LOCAL_LIGHTS : v->dos_mlit_n;
             for (i = 0; i < r->F.u_dos_mlit_n; i++) {
                 r->F.u_dos_mlit[i][0] = v->dos_mlit[i][0]; r->F.u_dos_mlit[i][1] = v->dos_mlit[i][1];
                 r->F.u_dos_mlit[i][2] = -v->dos_mlit[i][2]; r->F.u_dos_mlit[i][3] = v->dos_mlit[i][3];
@@ -2784,73 +2971,6 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h)
         r->F.u_dos_fogdist = v->ortho_w > 0 ? 0.0f : v->dos_fogdist;
         r->F.u_dos_dir = v->point_light || camera_light ? 0 : v->dos_dir;
         r->F.u_dos_smooth = v->dos_sky_smooth;   /* the port's dos_shading=smooth */
-        {   /* the projection's integers (MW2.EXE 0x3ef30): zoom 16.16 (from the x focal; clamped 0x8000..0x100000) x the
-             * half width, normalised to a 16-bit mantissa (top bit 15) and a shift (top bit - 13); y the same from
-             * round16(zoom x 0xffff) (the view's +0x44 - DOSBox 1024 x 768: DAT_0014fe44 = 0xffff, shifts 12 / 11) */
-            uint32_t hw = (uint32_t)w >> 1, zoom = (uint32_t)(proj[0] * 65536.0f + 0.5f), ms[2]; int sh2[2], k3, c3;
-            uint64_t val[2];
-            int64_t rows[3][3], R[3][3];
-            if (zoom > 0x100000u) zoom = 0x100000u;
-            if (zoom < 0x8000u) zoom = 0x8000u;
-            if (hw < 1) hw = 1;
-            val[0] = (uint64_t)zoom * hw;
-            val[1] = (uint64_t)((((uint64_t)zoom * 0xffffu) >> 16) + ((((uint64_t)zoom * 0xffffu) >> 15) & 1)) * hw;
-            for (k3 = 0; k3 < 2; k3++) {
-                int t = 31;
-                uint32_t lo = (uint32_t)val[k3];
-                while (t > 0 && !(lo >> t)) t--;
-                sh2[k3] = 2; ms[k3] = lo;
-                if (t > 15) { sh2[k3] = t - 13; ms[k3] = (uint32_t)(val[k3] >> (t - 15)); }
-            }
-            if (v->free_cam && v->look_rot_ok && v->ortho_w <= 0) {
-                for (k3=0;k3<3;k3++) for(c3=0;c3<3;c3++)
-                    rows[k3][c3]=(int64_t)llrint((double)v->look_rot[c3*3+k3]*536870912.0);
-            }
-            else if (v->free_cam) dos_cam_rows(v->look_yaw, v->look_pitch, rows);
-            else for (c3 = 0; c3 < 3; c3++) {   /* (other cameras: the view's rows, game coordinates) */
-                rows[0][c3] = (int64_t)llrint((c3 == 2 ? -view[8] : view[c3 * 4]) * 536870912.0);
-                rows[1][c3] = (int64_t)llrint((c3 == 2 ? -view[9] : view[c3 * 4 + 1]) * 536870912.0);
-                rows[2][c3] = (int64_t)llrint((c3 == 2 ? view[10] : -view[c3 * 4 + 2]) * 536870912.0);
-            }
-            for (c3 = 0; c3 < 3; c3++) {   /* 0x3ece0: the x and y rows x the mantissas (round16) */
-                R[0][c3] = dos_round16((int64_t)ms[0] * rows[0][c3]);
-                R[1][c3] = dos_round16((int64_t)ms[1] * rows[1][c3]);
-                R[2][c3] = rows[2][c3];
-            }
-            r->dos_ortho = v->ortho_w > 0 ? (int)fmaxf(1.0f, floorf(v->ortho_w / (float)(w > 0 ? w : 1))) : 0;
-            if (r->dos_ortho) {
-                /* Constant-divisor orthographic callback 0x131bc. Unit
-                 * rows transform to quarter-cm; shifts are both zero. */
-                memcpy(R, rows, sizeof R); sh2[0] = sh2[1] = 0;
-            }
-            r->F.u_dos_ortho = r->dos_ortho;
-            U3(r->F.u_dos_eye, eye[0], eye[1], eye[2]);
-            U3(r->F.u_dos_rx, (float)((double)R[0][0] / 134217728.0), (float)((double)R[0][1] / 134217728.0), (float)((double)R[0][2] / 134217728.0));
-            U3(r->F.u_dos_ry, (float)((double)R[1][0] / 134217728.0), (float)((double)R[1][1] / 134217728.0), (float)((double)R[1][2] / 134217728.0));
-            U3(r->F.u_dos_rz, (float)((double)R[2][0] / 134217728.0), (float)((double)R[2][1] / 134217728.0), (float)((double)R[2][2] / 134217728.0));
-            U2(r->F.u_dos_ps, sh2[0], sh2[1]);
-            for (c3 = 0; c3 < 3; c3++) {   /* (the exact integers: the shader's camera transform as 0x4cc58 does it) */
-                r->F.u_dos_ri[c3][0] = (int32_t)R[c3][0]; r->F.u_dos_ri[c3][1] = (int32_t)R[c3][1]; r->F.u_dos_ri[c3][2] = (int32_t)R[c3][2]; r->F.u_dos_ri[c3][3] = 0;
-            }
-            r->F.u_dos_ri[3][0] = (int32_t)floorf(eye[0] + 0.5f); r->F.u_dos_ri[3][1] = (int32_t)floorf(eye[1] + 0.5f);
-            r->F.u_dos_ri[3][2] = (int32_t)floorf(-eye[2] + 0.5f); r->F.u_dos_ri[3][3] = 0;
-            memcpy(r->dos_R, R, sizeof r->dos_R);   /* (glr_dos_project: the HUD's markers through the same integers) */
-            r->dos_sh[0] = sh2[0]; r->dos_sh[1] = sh2[1]; r->dos_vw = w; r->dos_vh = h; r->dos_ok = 1;
-            r->dos_zhw = (uint32_t)((uint64_t)zoom * hw);
-            r->F.u_dos_zhw = (int32_t)r->dos_zhw;
-            /* the world polygons' near (0x504c1 -> 0x49fbc: +0x3c x 4, 0x4e1d0; the cockpit sets 8 for its own draw, 0x10626):
-             * (zoom x half width >> 17) + 1 cm - the half width in pixels, so it grows with the window: 161 cm at DOS's
-             * 640 x 480, but 271 cm at 1080 wide and 481 cm at 1920, which cut the near hillside out of the view
-             * (GitHub report, video: walking along a steep dune). Kept at the 640-wide view's distance at any size */
-            r->dos_near4 = (int)((((uint64_t)zoom * 320u >> 17) + 1) * 4);
-            r->F.u_dos_near = r->dos_near4;
-            memcpy(r->dos_eye, eye, sizeof r->dos_eye);
-            if (r->pit_n > 0) {   /* the cockpit set's draw order */
-                int rk[GLR_PIT_MAX];
-                dos_pit_ranks(r, (const int64_t (*)[3])R, eye, w, h, sh2, rk);
-                { int pi; for (pi = 0; pi < r->pit_n; pi++) r->F.u_pit_rank4[pi >> 2][pi & 3] = rk[pi]; };
-            }
-        }
         r->F.u_fog_density = 0;
     }
 
@@ -3179,7 +3299,7 @@ void glr_draw_rect(glr *r, const glr_view *v, int x0, int y0, int w, int h)
     const int near4=r->dos_near4;
     memcpy(rows,r->dos_R,sizeof rows);memcpy(eye,r->dos_eye,sizeof eye);
     memcpy(center,r->center,sizeof center);
-    draw_view(r,v,x0,y0,w,h);
+    draw_view(r,v,x0,y0,w,h,1);
     /* MFD cameras render before the main target/nav brackets. Publish only
      * glr_draw's camera to their CPU projector, including its complete fall
      * basis; otherwise the last little display moves/clips main HUD marks.

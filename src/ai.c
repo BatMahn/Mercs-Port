@@ -53,7 +53,53 @@ int ai_load(ai_library *lib, prj_archive *a)
     return lib->count == 9 ? 0 : -1;
 }
 
-static unsigned ai_rand(ai_mind *m, unsigned n) { m->rng = m->rng * 1103515245u + 12345u; return n ? ((m->rng >> 16) & 0x7FFF) % n : 0; }
+/* DOS 0x5c6e0 seeds a mission table with Watcom rand(). The consumer
+ * at 0x5c764 walks the 127 entries in order and returns the remainder. */
+static unsigned dos_watcom_rand(uint32_t *seed)
+{
+    *seed = *seed * 1103515245u + 12345u;
+    return (*seed >> 16) & 0x7fffu;
+}
+
+void ai_dos_rng_seed(ai_dos_rng *rng, uint32_t seed)
+{
+    for (unsigned i = 0; i < 127; ++i)
+        rng->values[i] = (uint16_t)dos_watcom_rand(&seed);
+    /* 0x5c702 uses the next 30 Watcom draws for each signed entry. */
+    const double base = sqrt(90.0);
+    const double scale = 2.0 * base / (32767.0 * 30.0);
+    for (unsigned i = 0; i < 127; ++i) {
+        unsigned sum = 0;
+        for (unsigned draw = 0; draw < 30; ++draw) sum += dos_watcom_rand(&seed);
+        rng->gaussian[i] = (int16_t)((sum * scale - base) * 1024.0);
+    }
+    rng->index = 0;
+    rng->gaussian_index = 0;
+    rng->seeded = 1;
+}
+
+unsigned ai_dos_rng_roll(ai_dos_rng *rng, unsigned bound)
+{
+    if (!bound) return 0;
+    unsigned raw = rng->values[rng->index++];
+    if (rng->index == 127) rng->index = 0;
+    return raw % bound;
+}
+
+int32_t ai_dos_rng_gaussian(ai_dos_rng *rng)
+{
+    /* DOS 0x5c798 uses a separate cursor for this table. */
+    int32_t signed_roll = rng->gaussian[rng->gaussian_index++];
+    if (rng->gaussian_index == 127) rng->gaussian_index = 0;
+    return signed_roll;
+}
+
+static unsigned ai_rand(ai_mind *m, unsigned n)
+{
+    if (m->dos_rng) return ai_dos_rng_roll(m->dos_rng, n);
+    m->rng = m->rng * 1103515245u + 12345u;
+    return n ? ((m->rng >> 16) & 0x7FFF) % n : 0;
+}
 
 int ai_mercs_gps5_threshold(uint16_t raw_attribute, int previous_threshold)
 {
@@ -202,6 +248,30 @@ static const short MAN_TABLE[12][9] = {
     {4, 3, 5, 5, 8, 0, 0, 0, 0}, {5, 2, 7, 8, 0, 0, 0, 0, 0}, {6, 1, 6, 0, 0, 0, 0, 0, 0}, {7, 3, 0, 1, 8, 0, 0, 0, 0},
     {8, 5, 0, 1, 2, 3, 4, 0, 0}, {9, 3, 0, 8, 7, 0, 0, 0, 0}, {10, 3, 7, 7, 4, 0, 0, 0, 0}, {11, 2, 3, 1, 0, 0, 0, 0, 0}};
 
+/* DOS 0x37782: class 2/8 use the same four-row aircraft descriptor.
+ * Classes 3 through 7 use the single standoff row. */
+static const short DOS_AIR_MANOEUVRES[][9] = {
+    {2, 2, 7, 13}, {3, 2, 7, 13}, {7, 3, 13, 2, 3}, {13, 3, 13, 2, 3}
+};
+static const short DOS_STANDOFF_MANOEUVRES[][9] = {{0, 1, 0}};
+
+static int aircraft_class(const ai_view *v) { return v->unit_class == 2 || v->unit_class == 8; }
+
+/* DOS 0x37fc0 projects signed divisors through the reference unit's
+ * local frame. For manoeuvres 7 and 13 the reference is the pilot itself. */
+static void dos_pass_waypoint(ai_mind *m, const ai_view *v, int slot, int distance)
+{
+    static const signed char divisor[16][2] = {
+        {0,1}, {2,1}, {1,1}, {1,2}, {1,0}, {1,-2}, {1,-1}, {2,-1},
+        {0,-1}, {-2,-1}, {-1,-1}, {-1,-2}, {-1,0}, {-1,2}, {-1,1}, {-2,1}
+    };
+    float x = divisor[slot][0] ? (float)(distance / divisor[slot][0]) : 0.0f;
+    float z = divisor[slot][1] ? (float)(distance / divisor[slot][1]) : 0.0f;
+    float heading = v->heading * 3.14159265f / 180.0f;
+    m->flank_x = v->self_x + x * cosf(heading) + z * sinf(heading);
+    m->flank_z = v->self_z - x * sinf(heading) + z * cosf(heading);
+}
+
 /* 0x10020a30(n): jets with fuel and heat below n */
 static int jets_ok(const ai_view *v, float n) { return v->can_jump && v->heat < n; }
 
@@ -209,21 +279,38 @@ static int jets_ok(const ai_view *v, float n) { return v->can_jump && v->heat < 
 static int choose_manoeuvre(ai_mind *m, const ai_view *v)
 {
     int tries, level_lt4 = v->pilot_level < 4;   /* +0x19e bit 2 (0x1001ee30) */
+    int mech_reactions = !ai_dos_int || v->unit_class == 1 || !v->unit_class;
+    const short (*table)[9] = MAN_TABLE;
+    int rows = 12;
+    unsigned initial = ai_dos_int && v->unit_class == 1 ? 5u : 6u;
+    if (ai_dos_int && aircraft_class(v)) {
+        table = DOS_AIR_MANOEUVRES;
+        rows = 4;
+        initial = 2;
+    } else if (ai_dos_int && v->unit_class >= 3 && v->unit_class <= 7) {
+        table = DOS_STANDOFF_MANOEUVRES;
+        rows = 1;
+        initial = 1;
+    }
     if (m->forced_man != -1) { int f = m->forced_man; m->forced_man = -1; return f; }
-    if (v->contact) return 10;                                                    /* 0x10020e00 */
+    if (mech_reactions && v->contact) return 10;                                  /* DOS 0x3773a */
     /* jump pre-check: heat < 20, level < 4, the target above (0x10020090: > 8 m), reachable (0x100207b0) */
-    if (jets_ok(v, 20.0f) && level_lt4 && v->enemy_height > v->height + 800.0f) {
+    if (mech_reactions && jets_ok(v, 20.0f) && level_lt4 && v->enemy_height > v->height + 800.0f) {
         if (m->prev_man == 0) return 9;
         return ai_rand(m, 2) != 0 ? 8 : 0;
     }
     for (tries = 0; tries < 64; tries++) {
         int pick;
-        if (m->prev_man < 0) pick = MAN_TABLE[ai_rand(m, 6)][0];                  /* 0x1001f0dd: rand(6) - rows 0-5 */
+        if (m->prev_man < 0) {
+            /* DOS 0x37957 uses 12 rows minus 7 excluded from the initial
+             * draw for the mech table. Windows starts from the first six. */
+            pick = table[ai_rand(m, initial)][0];
+        }
         else {
             int row = -1, r;
-            for (r = 0; r < 12; r++) if (MAN_TABLE[r][0] == m->prev_man) row = r;
+            for (r = 0; r < rows; r++) if (table[r][0] == m->prev_man) row = r;
             if (row < 0) row = 0;
-            pick = MAN_TABLE[row][2 + ai_rand(m, (unsigned)MAN_TABLE[row][1])];
+            pick = table[row][2 + ai_rand(m, (unsigned)table[row][1])];
         }
         if (m->prev_man == 4 && m->queue5) { m->queue5 = 0; return 5; }          /* +0x184 == 1: 4 then 5 */
         if (pick == 4) {
@@ -239,6 +326,8 @@ static int choose_manoeuvre(ai_mind *m, const ai_view *v)
 
 static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
 {
+    const unsigned hz = ai_dos_int ? 182u : 181u;
+    unsigned duration = 50u * hz;
     m->man = man;
     m->man_ticks = 0;
     m->man_phase = 0;
@@ -247,29 +336,39 @@ static void start_manoeuvre(ai_mind *m, const ai_view *v, int man)
     m->reverse = 0;
     m->jet_side = 0;
     m->jet_back = 0;
-    m->man_limit = 9050.0f;                                                     /* 0x235a ticks (0x1001f290) */
+    m->dos_man_aux_at = 0;
     switch (man) {
-    case 0: m->man_limit = (float)(ai_rand(m, 5) * 181u + 1448u); break;      /* rand(5) x 181 + 1448 */
-    case 1: m->man_limit = 3620.0f; m->flank_face = 0; break;
+    case 0: duration = (ai_rand(m, 5) + 8u) * hz; break;
+    case 1: duration = 20u * hz; m->flank_face = 0; break;
     case 3: m->weave = ai_rand(m, 2) ? 1.0f : -1.0f; m->weave_ticks = 0; break;
-    case 4: m->man_limit = 905.0f; m->throttle = 0; m->turn = 0; break;      /* 0x389 */
+    case 4: duration = 5u * hz; m->throttle = 0; m->turn = 0; m->jump_from = v->height; break;
     case 5: m->last_dist = v->enemy_dist; break;                                /* 0x1001f290 case 5 -> 0x100208f0: +0x19a = distance */
     case 9: m->turn = 0; break;                                                 /* input +0xc = 0 */
     case 7: {   /* 0x1001f290 case 7 -> 0x1001f630: a point 100 m from the target in a 16-way slot round its facing:
                  * 3 or 15 (rand(2) == 0) when 40 m or more away, 4 or 12 (rand(2) == 0) when closer */
         int slot = v->enemy_dist >= 4000.0f ? (ai_rand(m, 2) == 0 ? 15 : 3) : (ai_rand(m, 2) == 0 ? 12 : 4);
-        float a = (v->enemy_heading + (float)slot * 22.5f) * 3.14159265f / 180.0f;
-        m->flank_x = v->enemy_x + sinf(a) * 10000.0f;
-        m->flank_z = v->enemy_z + cosf(a) * 10000.0f;
+        if (ai_dos_int) dos_pass_waypoint(m, v, slot, 10000);
+        else {
+            float a = (v->enemy_heading + (float)slot * 22.5f) * 3.14159265f / 180.0f;
+            m->flank_x = v->enemy_x + sinf(a) * 10000.0f;
+            m->flank_z = v->enemy_z + cosf(a) * 10000.0f;
+        }
         break;
     }
-    case 8: m->reverse = 1; m->man_limit = (float)(ai_rand(m, 11) * 181u + 1810u); break;   /* rand(11) x 181 + 0x712 */
-    case 10: m->reverse = 1; m->man_limit = (m->prev_man == 10 && v->contact) ? 724.0f : 1448.0f; break;   /* 0x2d4 / 0x5a8 */
-    case 11: m->man_limit = 362.0f; m->turn = 0; m->jet_side = -1; break;        /* 0x16a; input +0x1e = 1 always: the LEFT
+    case 8: m->reverse = 1; duration = (ai_rand(m, 11) + 10u) * hz; break;
+    case 10: m->reverse = 1; duration = ((m->prev_man == 10 && v->contact) ? 4u : 8u) * hz; break;
+    case 11: duration = 2u * hz; m->turn = 0; m->jet_side = -1; break;          /* input +0x1e = 1 always: the LEFT
                                                                                      * jet (0x10019310 tests +0x1e first;
                                                                                      * the AI display 0x10012150 shows '<') */
-    case 12: m->man_limit = 18100.0f; break;                                    /* 0x46b4 */
+    case 12: duration = 100u * hz; break;
+    case 13: duration = 100u * hz; m->air_pass_slot = (int)ai_rand(m, 16); break;
     default: break;
+    }
+    m->man_limit = (float)duration;
+    /* DOS 0x37b47 stores an absolute expiry before the first movement callback. */
+    if (ai_dos_int) {
+        m->dos_man_at = v->now_tick + (int32_t)duration;
+        if (man == 4 || man == 11) m->jet = 1;
     }
 }
 
@@ -283,7 +382,7 @@ static float closing(ai_mind *m, float d, float ticks)
 
 /* one attack manoeuvre step (engine 0x1001ea40 / 0x1001f950...): sets the throttle range R
  * (R < 0 = full throttle) and switches manoeuvres when one finishes */
-static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R, float *dist)
+static int attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R, float *dist)
 {
     int done = 0, jumping, was_jet = m->jet;
     float d = v->enemy_dist;
@@ -295,16 +394,21 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
         if (c == -2) {   /* forced -2 (0x1001f030): flee the target, +0x152 = 1 (no further targeting) */
             m->fled = 1; m->state = AI_FLEE; m->target = 0; m->man = -1;
             *R = 1e9f;
-            return;
+            return 0;
         }
         start_manoeuvre(m, v, c);
+        if (ai_dos_int) return 1;   /* DOS 0x375ac returns after selecting and starting it. */
     }
-    m->man_ticks += ticks;
+    if (ai_dos_int) ticks = (float)v->delta_ticks;
+    else m->man_ticks += ticks;
     switch (m->man) {
-    case 0: *R = 15000.0f; if (d < 4500.0f) m->forced_man = 10; break;   /* 0x1001f950: under 45 m -> 10 */
+    case 0:
+        *R = ai_dos_int && v->dos_standoff_cm > 0 ? v->dos_standoff_cm : 15000.0f;
+        if (d < fminf(*R, 4500.0f)) m->forced_man = 10;
+        break;
     case 1: {   /* flank (0x1001f9d0): move to the slot point, re-pick every 543 ticks */
-        m->flank_retarget -= ticks;
-        if (m->flank_slot < 0 || m->flank_retarget <= 0) {
+        if (!ai_dos_int) m->flank_retarget -= ticks;
+        if (m->flank_slot < 0 || (ai_dos_int ? v->now_tick >= m->dos_man_aux_at : m->flank_retarget <= 0)) {
             /* 0x1001ea8e: every 0x21f ticks the slot's point is placed again round the target as it stands now
              * (0x1001f630 -> 0x1001f6b0); the slot itself is chosen once, when the manoeuvre starts (+0x184 = -1 ->
              * 0x10020d00), and kept */
@@ -326,7 +430,8 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
                 if (v->flank_slots) v->flank_slots[slot]++;
                 m->flank_slot = slot;
             }
-            m->flank_retarget = 543.0f;
+            if (ai_dos_int) m->dos_man_aux_at = v->now_tick + 546;   /* 0x37212 */
+            else m->flank_retarget = 543.0f;
             {   /* the 16-way table 0x1024cd70 at slot x 2: (x, z) = 15000 / (f_x, f_z) in the target's frame (0 -> 0):
                  * the eight directions on a square - the diagonals 212 m out, the sides 150 m */
                 static const float FX[8] = {0, 1, 1, 1, 0, -1, -1, -1}, FZ[8] = {1, 1, 0, -1, -1, -1, 0, 1};
@@ -353,14 +458,14 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
         *R = 5500.0f;
         if (k < 1.0f) k = 1.0f;
         if (d <= k * 8000.0f) done = 1;
-        if (m->man == 3) {
+        if (m->man == 3 && !ai_dos_int) {
             m->weave_ticks += ticks;
             if (m->weave_ticks >= 543.0f) { m->weave_ticks = 0; m->weave = -m->weave; }
         }
         break;
     }
     case 4:   /* stand and jet straight up 20 m (0x1001fdd0) */
-        if (m->man_ticks <= ticks) m->jump_from = v->height;
+        if (!ai_dos_int && m->man_ticks <= ticks) m->jump_from = v->height;
         *R = 1e9f; m->jet = 1;
         if (v->height >= m->jump_from + 2000.0f) { m->jet = 0; done = 1; }
         break;
@@ -369,10 +474,12 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
         *R = 10000.0f;
         if (m->man_phase == 0) {
             if (v->can_jump && v->heat < 40.0f && above) { m->jet = 1; break; }          /* 0x10020a30(40) */
-            m->man_phase = 1; m->man_ticks = 0;
+            m->man_phase = 1;
+            if (ai_dos_int) m->dos_man_aux_at = v->now_tick + 182;   /* 0x385f5 */
+            else m->man_ticks = 0;
             if (v->can_jump && v->heat < 20.0f && ai_rand(m, 4) == 0) m->forced_man = 5;  /* 0x10020a30(20) */
         } else if (m->man_phase == 1) {
-            if (m->man_ticks >= 181.0f) m->man_phase = 2;
+            if (ai_dos_int ? v->now_tick > m->dos_man_aux_at : m->man_ticks >= 181.0f) m->man_phase = 2;
         } else if (v->height <= 0) {
             done = 1;
         }
@@ -418,6 +525,20 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
     case 10: *R = -1.0f; break;                              /* 0x1001ff70: full reverse until the time limit */
     case 11: *R = 0; m->jet = 1; break;                      /* 0x1001fe10: sidestep on the jets, 362 ticks */
     case 12: *R = 3000.0f; break;
+    case 13: {   /* DOS 0x38960: reach 30 m, then take a 225 m outbound leg. */
+        *R = 3000.0f;
+        if (m->man_phase == 0) {
+            if (d <= 3000.0f) {
+                dos_pass_waypoint(m, v, m->air_pass_slot, 22500);
+                m->man_phase = 1;
+            }
+        } else {
+            *dist = -1.0f;
+            if (hypotf(m->flank_x - v->self_x, m->flank_z - v->self_z) <= 3000.0f)
+                m->man_phase = 0;
+        }
+        break;
+    }
     default: done = 1;
     }
     if (*dist >= 0) *dist = d;
@@ -436,8 +557,11 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
             if (v->unit_class != 1 || v->pilot_level != 1) m->forced_man = -2;
         }
     }
-    if (v->contact && !m->reverse && !jumping && m->man != 10) done = 1;   /* 0x10020e00 */
-    if (done || m->man_ticks >= m->man_limit || m->forced_man != -1) {
+    if ((!ai_dos_int || v->unit_class == 1 || !v->unit_class) &&
+        v->contact && !m->reverse && !jumping && m->man != 10) done = 1;   /* DOS 0x3754d */
+    /* 0x3756b checks the DOS deadline after the active manoeuvre's callback. */
+    const int expired = ai_dos_int ? m->dos_man_at && v->now_tick >= m->dos_man_at : m->man_ticks >= m->man_limit;
+    if (done || expired || m->forced_man != -1) {
         if (m->man == 1 && m->flank_slot >= 0 && v->flank_slots) { v->flank_slots[m->flank_slot]--; m->flank_slot = -1; }
         m->prev_man = m->man;
         m->man = -1;
@@ -446,6 +570,7 @@ static void attack_manoeuvre(ai_mind *m, const ai_view *v, float ticks, float *R
         m->jet = 0; m->jet_forward = 0; m->jet_back = 0;   /* 0x1001f500: the jets off (0x100201b0(0)), 5 / 11 +0x20 / +0x21 = 0 */
         m->man_phase = 0;
     }
+    return 0;
 }
 
 static int program_allows(const ai_library *lib, const ai_mind *m, int state)
@@ -468,9 +593,15 @@ void ai_missile_warning(ai_mind *m, const ai_view *v, int shooter_level, int (*s
      * (0x10020a30(0x41)), rand(3) != 0 -> probe a 50 m sidestep, one side at random then the other (0x100204e0 /
      * 0x100103e0): clear -> manoeuvre 11, which always jets to the LEFT (0x1001f290 sets input +0x1e; the probed side
      * only decides whether it dodges); otherwise (or on the rand) a level < 4 pilot jumps (4) */
-    int side, k;
     if (shooter_level >= 3 || ai_rand(m, 3) == 0) return;
-    if (m->forced_man == 4 || m->state != AI_ATTACK) return;   /* +0x174 already 4; manoeuvres run in attack */
+    if (m->state != AI_ATTACK) return;
+    ai_missile_response(m, v, side_free, ctx);
+}
+
+void ai_missile_response(ai_mind *m, const ai_view *v, int (*side_free)(void *ctx, int side), void *ctx)
+{
+    int side, k;
+    if (m->forced_man == 4) return;
     if (!jets_ok(v, 65.0f)) return;
     if (ai_rand(m, 3) != 0) {
         side = ai_rand(m, 2) == 0 ? 1 : -1;
@@ -548,7 +679,7 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
         case AI_ATTACK:
             if (!v->has_enemy) { moving = 0; break; }
             want = v->enemy_bearing; dist = v->enemy_dist;
-            attack_manoeuvre(m, v, ticks, &R, &dist);
+            if (attack_manoeuvre(m, v, ticks, &R, &dist)) return;
             if (m->state != AI_ATTACK) { moving = 0; break; }   /* fled (forced -2) */
             /* 0x10020950: skilled pilots jump to turn when the target is outside the torso arc */
             if (v->pilot_level < 4 && m->man != 10 && m->man != 4 && m->man != 5 && m->man != 9 && m->man != 11) {
@@ -584,14 +715,17 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
          * +0 = -elevation, 0x100135a0 / 0x100135d0: clamped to +-180 / +-60); patrol sweep otherwise (0x10014ff0) */
         engaged = (m->state == AI_TARGET || m->state == AI_ATTACK || (m->state == AI_GODIRECT && m->target)) && v->has_enemy;
         if (engaged) {
-            float aim = wrap180(v->enemy_bearing - v->heading);
+            float aim = wrap180((v->dos_lead_fire ? v->lead_bearing : v->enemy_bearing) - v->heading);
+            float elev = v->dos_lead_fire ? v->lead_elev : v->enemy_elev;
             m->twist_demand = aim;
-            m->pitch_demand = v->enemy_elev > 60.0f ? 60.0f : v->enemy_elev < -60.0f ? -60.0f : v->enemy_elev;
-            if (v->dos_standard_fire) {
+            m->pitch_demand = fmaxf(-60.0f, fminf(60.0f, elev));
+            if (v->dos_standard_fire || v->dos_lead_fire) {
                 /* DOS 0x2c3d0 / 0x2c3f4 convert angles to signed input
                  * steps before publishing the torso and pitch demands. */
                 const float twist_step = 45.0f / 256.0f, pitch_step = 15.0f / 256.0f;
                 m->twist_demand = truncf(aim / twist_step) * twist_step;
+                if (v->twist_limit > 0 && v->twist_limit < 360.0f)
+                    m->twist_demand = fmaxf(-v->twist_limit, fminf(v->twist_limit, m->twist_demand));
                 m->pitch_demand = truncf(m->pitch_demand / pitch_step) * pitch_step;
             }
             /* fire decision (0x100231a0): when +0x15a is due, r = rand(+0x158) sets the next decision r x 22 ticks on;
@@ -603,8 +737,10 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                 ai_set_fire_delay(m, ai_dos_int, v->now_tick, r * 22u);
                 /* DOS direct aim (0x39b0f–0x39b39) requires both errors
                  * inside ten degrees before the non-player target roll. */
-                if (fabsf(aim - m->twist) < 10.0f &&
-                    (!v->dos_standard_fire || fabsf(v->enemy_elev - m->pitch) < 10.0f) &&
+                const float aim_limit = v->dos_lead_fire ? 1.0f : 10.0f;
+                const int pitch_gate = v->dos_standard_fire || v->dos_lead_fire;
+                if (fabsf(aim - m->twist) < aim_limit &&
+                    (!pitch_gate || fabsf(elev + v->dos_body_pitch - m->pitch) < 10.0f) &&
                     (v->enemy_is_player || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {
@@ -616,7 +752,13 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
         turn0 = m->turn;   /* as the manoeuvre left it (a start may have zeroed it) */
         err = wrap180(want - v->heading);
         m->turn = ai_nav_turn(err);   /* the DOS edition: whole degrees (DOS 0x229e0, from 0x2c472 / 0x2d230..0x2d3d8) */
-        if (m->state == AI_ATTACK && m->man == 3) m->turn += 450.0f * m->weave;
+        if (m->state == AI_ATTACK && m->man == 3) {
+            m->turn += 450.0f * m->weave;
+            if (ai_dos_int && v->now_tick >= m->dos_man_aux_at) {
+                m->weave = -m->weave;
+                m->dos_man_aux_at = v->now_tick + 546;   /* 0x37314, after using the old direction */
+            }
+        }
         if (m->state == AI_ATTACK && m->man == 11) m->turn = 0;            /* 0x1001f290 case 11: +0xc = 0 */
         /* in attack only the manoeuvre handlers steer (0x100130f0 has no state-3 case): 4 (0x1001fdd0), 5 (0x1001fe30), 11
          * (0x1001fe10) and 9 outside phase 1 (0x1001fcc0) do not, nor a tick without a manoeuvre (one just ended,
@@ -632,13 +774,18 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
             if (dist > 2.0f * R) ti = 0x400;
             else if (dist >= R) ti = 0x333;
             else ti = 0;
-            if (full_attack) ti = 0x400;
-            if (ti != 0 && (int)(fabsf(m->turn) * 65536.0f) >> 16 > 0x2d) {
-                ti = (0x4000000 - (int)((double)(int)(fabsf(m->turn) * 65536.0f) * (2.0 / 3.0))) >> 16;
+            if (full_attack || (ai_dos_int && aircraft_class(v))) ti = 0x400;
+            /* DOS 0x2bff0, 0x2c02e and 0x2c062 scale throttle before
+             * changing the steering input. Attack handlers have their own order. */
+            float throttle_turn = ai_dos_int && m->state != AI_ATTACK ? turn0 : m->turn;
+            int turn_q16 = (int)(fabsf(throttle_turn) * 65536.0f);
+            if (ti != 0 && turn_q16 >> 16 > 0x2d) {
+                ti = (0x4000000 - (int)((double)turn_q16 * (2.0 / 3.0))) >> 16;
                 if (ti < 0x66) ti = 0x66;
             }
             if ((int)v->heat > 0x41) ti >>= 1;
             if (ti < 0x66) ti = 0;
+            if (!ti && ai_dos_int && aircraft_class(v)) ti = 0x333;   /* DOS 0x2c3af */
             thr = (float)ti / 1024.0f;
             /* 4, 5, 9 and 11 do not call 0x100134c0: input +8 holds as it was (4 zeroes it at the start, 0x1001f290) - not
              * re-scaled by the turn or heat rules each tick (the port had halved a held throttle every tick above 65 heat) */

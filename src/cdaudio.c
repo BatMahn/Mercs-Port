@@ -5,6 +5,8 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,7 @@
 
 #define DEFAULT_DATA_SECTORS 150000u /* ~290 MB data track; only needs to be plausible */
 #define PREGAP_SECTORS 150u          /* 2 s gap between the data track and audio */
+#define MAX_DISC_SECTOR (256u * 4500u - PREGAP_SECTORS - 1u) /* 255:59:74 in packed MSF */
 
 typedef struct {
     char    *path;       /* NULL for a data/placeholder track */
@@ -50,9 +53,8 @@ static int has_audio_ext(const char *name)
 static int parse_track_number(const char *name)
 {
     char stem[256];
-    const char *p, *dot;
+    const char *p, *dot, *number = NULL;
     size_t n;
-    int last = -1;
 
     dot = strrchr(name, '.');
     n = dot ? (size_t)(dot - name) : strlen(name);
@@ -64,14 +66,19 @@ static int parse_track_number(const char *name)
         if (strncasecmp(p, "track", 5) == 0) {
             const char *q = p + 5;
             while (*q == ' ' || *q == '_' || *q == '-') q++;
-            if (isdigit((unsigned char)*q)) return atoi(q);
+            if (isdigit((unsigned char)*q)) { number = q; break; }
         }
     }
-    if (isdigit((unsigned char)stem[0])) return atoi(stem);
-    for (p = stem; *p; p++) {
-        if (isdigit((unsigned char)*p) && (p == stem || !isdigit((unsigned char)p[-1]))) last = atoi(p);
+    if (!number && isdigit((unsigned char)stem[0])) number = stem;
+    if (!number) {
+        for (p = stem; *p; p++) {
+            if (isdigit((unsigned char)*p) && (p == stem || !isdigit((unsigned char)p[-1]))) number = p;
+        }
     }
-    return last;
+    if (!number) return -1;
+    errno = 0;
+    const long track = strtol(number, NULL, 10);
+    return errno != ERANGE && track >= 0 && track <= INT_MAX ? (int)track : -1;
 }
 
 static uint32_t measure_sectors(const char *path)
@@ -82,7 +89,19 @@ static uint32_t measure_sectors(const char *path)
     if (ma_decoder_init_file(path, &cfg, &dec) != MA_SUCCESS) return 0;
     if (ma_decoder_get_length_in_pcm_frames(&dec, &frames) != MA_SUCCESS) frames = 0;
     ma_decoder_uninit(&dec);
-    return (uint32_t)((frames + CDA_FRAMES_PER_SECTOR - 1) / CDA_FRAMES_PER_SECTOR);
+    const ma_uint64 sectors = frames / CDA_FRAMES_PER_SECTOR + (frames % CDA_FRAMES_PER_SECTOR != 0);
+    return sectors <= MAX_DISC_SECTOR ? (uint32_t)sectors : 0;
+}
+
+static long long env_number(const char *name, long long min, long long max)
+{
+    const char *text = getenv(name);
+    if (!text) return 0;
+    char *end;
+    errno = 0;
+    const long long value = strtoll(text, &end, 10);
+    if (end != text) while (isspace((unsigned char)*end)) end++;
+    return errno != ERANGE && end != text && !*end && value >= min && value <= max ? value : 0;
 }
 
 int cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt)
@@ -91,20 +110,20 @@ int cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt)
     cdaudio *cd;
     DIR *d;
     struct dirent *e;
-    const char *env;
-    uint32_t cursor = 0;
+    uint64_t cursor = 0;
     int n, first_audio = 0, prev_audio = 0;
 
     *out = NULL;
     if (opt) o = *opt;
-    if (!o.data_sectors && (env = getenv("MERCS_CDA_DATA_SECTORS")) != NULL) o.data_sectors = (uint32_t)atol(env);
+    if (!o.data_sectors) o.data_sectors = (uint32_t)env_number("MERCS_CDA_DATA_SECTORS", 1, MAX_DISC_SECTOR);
     if (!o.data_sectors) o.data_sectors = DEFAULT_DATA_SECTORS;
-    if (o.track_offset == 0 && (env = getenv("MERCS_CDA_TRACK_OFFSET")) != NULL) o.track_offset = atoi(env);
+    if (!o.track_offset) o.track_offset = (int)env_number("MERCS_CDA_TRACK_OFFSET", INT_MIN, INT_MAX);
 
     d = opendir(dir);
     if (!d) return -1;
     cd = (cdaudio *)calloc(1, sizeof *cd);
     if (!cd) { closedir(d); return -1; }
+    if (ma_mutex_init(&cd->lock) != MA_SUCCESS) { free(cd); closedir(d); return -1; }
 
     while ((e = readdir(d)) != NULL) {
         char full[2048];
@@ -112,24 +131,27 @@ int cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt)
         if (!has_audio_ext(e->d_name)) continue;
         num = parse_track_number(e->d_name);
         if (num < 0) continue;
-        num += o.track_offset;
-        if (num < 1 || num > CDA_MAX_TRACKS) continue;
+        const int64_t shifted = (int64_t)num + o.track_offset;
+        if (shifted < 1 || shifted > CDA_MAX_TRACKS) continue;
+        num = (int)shifted;
         if (cd->tracks[num].path) {
             fprintf(stderr, "cdaudio: two files for track %d, keeping %s\n", num, cd->tracks[num].path);
             continue;
         }
-        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        const int len = snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (len < 0 || (size_t)len >= sizeof full) continue;
         cd->tracks[num].length = measure_sectors(full);
         if (cd->tracks[num].length == 0) {
             fprintf(stderr, "cdaudio: cannot decode %s, skipping\n", full);
             continue;
         }
         cd->tracks[num].path = strdup(full);
+        if (!cd->tracks[num].path) { closedir(d); cdaudio_close(cd); return -1; }
         if (num > cd->last) cd->last = num;
         if (!first_audio || num < first_audio) first_audio = num;
     }
     closedir(d);
-    if (!first_audio) { free(cd); return -1; }
+    if (!first_audio) { cdaudio_close(cd); return -1; }
 
     /* Lay the tracks out like a real disc: data track(s) first, then audio. */
     cd->first = 1;
@@ -137,14 +159,13 @@ int cdaudio_open(cdaudio **out, const char *dir, const cdaudio_options *opt)
         cda_track *t = &cd->tracks[n];
         if (!t->path) t->length = (n < first_audio) ? o.data_sectors : PREGAP_SECTORS;
         if (t->path && !prev_audio && n > 1) cursor += PREGAP_SECTORS;
-        t->start = cursor;
+        if (cursor + t->length > MAX_DISC_SECTOR) { cdaudio_close(cd); return -1; }
+        t->start = (uint32_t)cursor;
         cursor += t->length;
         prev_audio = t->path != NULL;
     }
-    cd->leadout = cursor;
+    cd->leadout = (uint32_t)cursor;
     cd->vol_l = cd->vol_r = 1.0f;
-
-    if (ma_mutex_init(&cd->lock) != MA_SUCCESS) { cdaudio_close(cd); return -1; }
 
     if (o.verbose) {
         for (n = cd->first; n <= cd->last; n++) {

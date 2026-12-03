@@ -2,16 +2,26 @@
  * markers and the selected target. Ordinary radar unit blips are omitted. */
 #ifndef MERCSMAP_VIEW_H
 #define MERCSMAP_VIEW_H
+static int dos_map_offset(int64_t delta, int mantissa, int units)
+{
+    /* Match the orthographic camera's rounded transform and truncated divide. */
+    const int64_t camera = (delta * mantissa + 8192) >> 14;
+    return (int)((camera * 8 / units + 2) >> 2);
+}
+
 static void mercs_satellite_marks(const hud_win *box,int full_screen)
 {
     const int width=box->x1-box->x0+1,height=box->y1-box->y0+1;
     const float range=100000.0f/(float)(1<<g_sat_i);
-    float units=range/(float)width;
     const int nav_target=g_tgt_sel<0&&g_tgt_thing<0?current_nav(NULL):-1;
-    int q;
+    const int dos = g_tex_kind == 3;
+    const int y_scale = dos ? glr_dos_pixel_aspect(g_render_w) >> 3 : 8192;
     if(width<=0 || height<=0)return;
+    float units=range/(float)width;
     if(full_screen)units*=((float)width*box->ux)/640.0f;
-    if(g_tex_kind==3)units=fmaxf(1.0f,floorf(units));
+    if(dos)units=fmaxf(1.0f,floorf(units));
+    const int32_t eye_x = dos && g_view ? (int32_t)floorf(g_view->eye[0] + 0.5f) : g_pl.origin[0];
+    const int32_t eye_z = dos && g_view ? (int32_t)floorf(g_view->eye[2] + 0.5f) : g_pl.origin[2];
     hud_clip(g_hud,box->x0*box->ux,box->y0*box->uy,width*box->ux,height*box->uy);
     if(!g_sim.player_unit.destroyed&&!g_sim.player_unit.shutdown) {
         int sign;
@@ -19,7 +29,7 @@ static void mercs_satellite_marks(const hud_win *box,int full_screen)
         const int32_t bearing=(int32_t)lrintf((g_pl.heading+g_pl.twist)*65536.0f);
         for(sign=-1;sign<=1;sign+=2) {
             const int32_t angle=0x5a0000-bearing+sign*half;
-            const int dx=glr_dos_cos(angle)>>13,dy=-(glr_dos_sin(angle)>>13);
+            const int dx=glr_dos_cos(angle)>>13,dy=-(int)((int64_t)glr_dos_sin(angle) * y_scale >> 26);
             int point[2];
             mercs_map_edge(width,height,width/2+dx,height/2+dy,point);
             px_line(box,box->x0+width/2,box->y0+height/2,
@@ -28,7 +38,7 @@ static void mercs_satellite_marks(const hud_win *box,int full_screen)
     }
     /* All visible navigation markers first, then the current unit/thing or
      * selected navigation marker. No extra radar dots obscure the models. */
-    for(q=0;q<=g_sim.nav_count;q++) {
+    for(int q=0;q<=g_sim.nav_count;q++) {
         float wx,wz;
         int target=0,side=0,visited=0,set3=0,p[2],inside;
         const hud_sprite *sprite;
@@ -55,10 +65,10 @@ static void mercs_satellite_marks(const hud_win *box,int full_screen)
                 visited=nav_target<256&&g_nav_seen[nav_target];sprite=&g_hs_rtnp[visited];
             } else continue;
         }
-        if(g_tex_kind==3) {
-            const int64_t dx=(int32_t)wx-g_pl.origin[0],dz=(int32_t)wz-g_pl.origin[2];
-            p[0]=(int)((dx*4/(int)units+2)>>2)+width/2;
-            p[1]=height-((int)((dz*4/(int)units+2)>>2)+height/2);
+        if(dos) {
+            const int64_t dx = (int64_t)floorf(wx + 0.5f) - eye_x, dz = (int64_t)floorf(wz + 0.5f) - eye_z;
+            p[0] = width / 2 + dos_map_offset(dx, 8192, (int)units);
+            p[1] = height / 2 - dos_map_offset(dz, y_scale, (int)units);
         } else {
             p[0]=(int)lroundf((wx-g_pl.origin[0])/units)+width/2;
             p[1]=height/2-(int)lroundf((wz-g_pl.origin[2])/units);

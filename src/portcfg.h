@@ -63,6 +63,8 @@ typedef struct {
     char models[PORTCFG_PATH], textures[PORTCFG_PATH], skygnd[PORTCFG_PATH];
     char skygnd_fog[PORTCFG_PATH];   /* the PowerVR edition's skygnd.par (the fog densities): 3d/skygnd_pvr.par */
     char titanium[PORTCFG_PATH];     /* the Titanium edition's folder (MW2.PRJ + SKYGND.PAR of its 16-bit build) */
+    unsigned path_overrides;        /* paths explicitly read from mercsport.cfg */
+    char install_override[PORTCFG_PATH]; /* before the launcher selects an edition's writable overlay */
     int  textures_ati;
     int  no3d;                /* (portcfg_resolve) no dedicated 3dfx archive and the base disc is not Mercs3DFX;
                                * the Titanium Direct3D profile is checked independently */
@@ -135,6 +137,8 @@ int  portcfg_is_game_dir(const char *dir);
 /* A chosen folder: the game folder itself, or a folder holding Mercs-game/. Returns 1 with the game folder's absolute
  * path in out, 0 if neither. */
 int  portcfg_game_in(const char *dir, char *out, size_t n);
+/* Compare directory identity so aliases of the configured game keep its overrides. */
+int  portcfg_same_game(const char *a, const char *b);
 /* The writable edition directory beneath the canonical game root. Only "retail",
  * "direct3d" and "3dfx" are accepted. Reject existing links/reparse points at install/ or
  * its edition directory; with create=0, missing directories are allowed and no

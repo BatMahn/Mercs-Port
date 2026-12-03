@@ -18,6 +18,12 @@
 #include <windows.h>
 #endif
 
+enum {
+    PATH_cd = 1u << 0, PATH_music = 1u << 1, PATH_ultrasnd = 1u << 2, PATH_mt32 = 1u << 3,
+    PATH_models = 1u << 4, PATH_textures = 1u << 5, PATH_skygnd = 1u << 6,
+    PATH_skygnd_fog = 1u << 7, PATH_titanium = 1u << 8
+};
+
 void portcfg_defaults(portcfg *c) { memset(c, 0, sizeof *c); c->mode = 0; c->aa = 4; c->gpu = PORTCFG_GPU_AUTO; c->textures_ati = 0; c->speed = 0.85f; c->renderer = PORTCFG_ED_DOS; c->videos = PORTCFG_VID_ORIGINAL; c->video_fit = PORTCFG_FIT_43; }
 
 static int exists(const char *p) { struct stat st; return p && p[0] && stat(p, &st) == 0; }
@@ -115,7 +121,10 @@ int portcfg_load(const char *unused, portcfg *c)
         if (!v || line[0] == '#') continue;
         *v++ = 0;
         v[strcspn(v, "\r\n")] = 0;
-#define STR(k) else if (strcmp(line, #k) == 0) snprintf(c->k, sizeof c->k, "%s", v)
+#define READ_PATH(k) else if (strcmp(line, #k) == 0) { \
+    snprintf(c->k, sizeof c->k, "%s", v); \
+    if (c->k[0]) c->path_overrides |= PATH_##k; else c->path_overrides &= ~(unsigned)PATH_##k; \
+}
         if (strcmp(line, "resolution") == 0) {
             if (strcmp(v, "desktop") == 0) c->mode = 0;
             else if (strcmp(v, "window") == 0) c->mode = 1;
@@ -160,8 +169,14 @@ int portcfg_load(const char *unused, portcfg *c)
             if (strcmp(v, "titanium") == 0) { c->renderer = PORTCFG_ED_ENHANCED; c->texset = PORTCFG_TX_TITANIUM; }   /* migrated */
         } else if (strcmp(line, "textures") == 0 && (strcmp(v, "original") == 0 || strcmp(v, "titanium") == 0))
             c->texset = strcmp(v, "titanium") == 0 ? PORTCFG_TX_TITANIUM : PORTCFG_TX_ORIGINAL;
-        STR(game); STR(install); STR(cd); STR(music); STR(ultrasnd); STR(mt32); STR(models); STR(textures); STR(skygnd); STR(skygnd_fog); STR(titanium);
-#undef STR
+        else if (strcmp(line, "game") == 0) snprintf(c->game, sizeof c->game, "%s", v);
+        else if (strcmp(line, "install") == 0) {
+            snprintf(c->install, sizeof c->install, "%s", v);
+            memcpy(c->install_override, c->install, sizeof c->install);
+        }
+        READ_PATH(cd) READ_PATH(music) READ_PATH(ultrasnd) READ_PATH(mt32) READ_PATH(models)
+        READ_PATH(textures) READ_PATH(skygnd) READ_PATH(skygnd_fog) READ_PATH(titanium)
+#undef READ_PATH
     }
     fclose(f);
     /* A Mercs profile always uses its own data, including after loading an old
@@ -175,8 +190,10 @@ static int write_settings(FILE *f, const void *context)
     const portcfg *c = context;
     fprintf(f, "# MechWarrior 2: Mercenaries port settings (see portcfg.h). Paths left out are taken from the game folder.\n");
     if (c->game[0]) fprintf(f, "game=%s\n", c->game);
-#define OPT(k) if (c->k[0] && !c->game[0]) fprintf(f, #k "=%s\n", c->k)
-    OPT(install); OPT(cd); OPT(music); OPT(ultrasnd); OPT(mt32); OPT(models); OPT(textures); OPT(skygnd); OPT(skygnd_fog); OPT(titanium);
+    const char *install = c->install_override[0] ? c->install_override : !c->game[0] ? c->install : "";
+    if (install[0]) fprintf(f, "install=%s\n", install);
+#define OPT(k) if (c->k[0] && (!c->game[0] || (c->path_overrides & PATH_##k))) fprintf(f, #k "=%s\n", c->k)
+    OPT(cd); OPT(music); OPT(ultrasnd); OPT(mt32); OPT(models); OPT(textures); OPT(skygnd); OPT(skygnd_fog); OPT(titanium);
 #undef OPT
     if (c->mode == 0) fprintf(f, "resolution=desktop\n");
     else if (c->mode == 1) fprintf(f, "resolution=window\n");
@@ -307,6 +324,32 @@ int portcfg_game_in(const char *dir, char *out, size_t n)
     return 1;
 }
 
+int portcfg_same_game(const char *a, const char *b)
+{
+    if (strcmp(a, b) == 0) return 1;
+    if (!*a || !*b) return 0;
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION x, y;
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE first = CreateFileA(a, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (first == INVALID_HANDLE_VALUE) return 0;
+    HANDLE second = CreateFileA(b, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    int same = second != INVALID_HANDLE_VALUE &&
+               GetFileInformationByHandle(first, &x) && GetFileInformationByHandle(second, &y) &&
+               (x.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (y.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+               (x.nFileIndexHigh || x.nFileIndexLow) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+               x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+    if (second != INVALID_HANDLE_VALUE) CloseHandle(second);
+    CloseHandle(first);
+    return same;
+#else
+    struct stat first, second;
+    return stat(a, &first) == 0 && stat(b, &second) == 0 &&
+           S_ISDIR(first.st_mode) && S_ISDIR(second.st_mode) &&
+           first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+#endif
+}
+
 /* Check the two writable components only after resolving the game root. System
  * ancestors such as macOS /tmp -> /private/tmp are valid; install/ and its
  * edition child must be real directories, never links back into cd/. */
@@ -389,9 +432,16 @@ int portcfg_resolve(portcfg *c, const char *exe_dir, const char *hint)
     if (!home || !home[0]) home = getenv("USERPROFILE");   /* %USERPROFILE%\Mercs-game */
 #endif
     if (hint) {
-        if (!portcfg_game_in(hint, c->game, sizeof c->game)) return -1;
-        c->install[0] = c->cd[0] = c->music[0] = c->models[0] = c->textures[0] = 0;
-        c->skygnd[0] = c->skygnd_fog[0] = c->titanium[0] = c->mt32[0] = c->ultrasnd[0] = 0;
+        char selected[PORTCFG_PATH];
+        if (!portcfg_game_in(hint, selected, sizeof selected)) return -1;
+        if (!portcfg_same_game(c->game, selected)) {
+            /* Overrides belong to the remembered game folder. */
+            c->install[0] = c->cd[0] = c->music[0] = c->models[0] = c->textures[0] = 0;
+            c->skygnd[0] = c->skygnd_fog[0] = c->titanium[0] = c->mt32[0] = c->ultrasnd[0] = 0;
+            c->path_overrides = 0;
+            c->install_override[0] = 0;
+        }
+        snprintf(c->game, sizeof c->game, "%s", selected);
     }
     if (c->game[0] && !portcfg_is_game_dir(c->game)) return -1;
     if (!c->game[0] && !c->install[0]) {   /* look for it */

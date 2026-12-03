@@ -53,10 +53,13 @@ static void playthrough_observe(void)
 {
     const combat_unit *u = &g_sim.player_unit;
     int i, table = g_sim.player_table;
+    char online_at[64] = "null";
+    if (isfinite(g_sim.player_online_at))
+        snprintf(online_at, sizeof online_at, "%.3f", (double)g_sim.player_online_at);
     printf("PLAY {\"time\":%.5f,\"now\":%d,\"position\":[%d,%.3f,%d],"
            "\"heading\":%.5f,\"twist\":%.5f,\"pitch\":%.5f,\"speed\":%.5f,"
            "\"throttle\":%.5f,\"reverse\":%d,\"heat\":%.5f,\"health\":%d,\"destroyed\":%d,"
-           "\"shutdown\":%d,\"online_at\":%.3f,\"invulnerable\":%d,\"no_heat\":%d,"
+           "\"shutdown\":%d,\"online_at\":%s,\"invulnerable\":%d,\"no_heat\":%d,"
            "\"outcome\":%d,\"ending\":%d,\"over\":%d,\"nav\":%d,\"autopilot\":%d,"
            "\"target\":%d,\"thing\":%d,\"reticle_bld\":%d,\"menu\":%d,\"selected_weapon\":%d,"
            "\"group_fire\":%d,\"hits\":%d,\"fired\":%d,\"mouse\":[%.5f,%.5f],"
@@ -67,7 +70,7 @@ static void playthrough_observe(void)
            (double)g_auto_elapsed, g_sim.now, g_pl.origin[0], (double)u->y, g_pl.origin[2],
            (double)g_pl.heading, (double)g_pl.twist, (double)g_pitch, (double)g_pl_speed,
            (double)g_throttle, g_reverse, (double)u->heat, combat_health(u), u->destroyed,
-           u->shutdown, (double)g_sim.player_online_at, u->invulnerable, u->no_heat,
+           u->shutdown, online_at, u->invulnerable, u->no_heat,
            g_sim.outcome, g_sim.ending, g_sim.over, g_nav_sel, g_autopilot,
            g_tgt_sel, g_tgt_thing, g_sim.reticle_bld, g_mm_depth, g_sel_weapon, g_group_fire,
            g_sim.hits, test_fired, (double)g_im_dev.mouse_x, (double)g_im_dev.mouse_y,

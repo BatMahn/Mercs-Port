@@ -1,7 +1,7 @@
-#include "sdl3_test.h"
 /* GPU regression for DOS 0x12df0/0x131bc's constant-divisor map
  * projection. Synthetic geometry; no original assets embedded. */
 #define SDL_MAIN_HANDLED
+#include "sdl3_test.h"
 #include "gpu_test.h"
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -165,12 +165,41 @@ int main(void)
          ok=ok&&glr_dos_project(r,p,&x,&y,&z)==1&&x==w/2+8000/(128000/w)&&y==h/2-1;}
         if(ok)passed++;else{fprintf(stderr,"FAIL size%d depth%d fog%d count%d\n",size,depth,fog,count);failed++;}
     }
+    {
+        glr_view vga = v;
+        int x, y, z;
+        vga.dos_resolution = 320;
+        vga.look_pitch = -90;
+        vga.eye[1] = 100000;
+        vga.ortho_w = 100000;
+        gpu_test_draw(r, &vga, 320, 200);
+        /* The same offset maps to 60 columns and 50 rows at the
+         * original 312 cm divisor and VGA's 6826/8192 vertical scale. */
+        if (glr_dos_project(r, (float[3]){18720, 0, -18720}, &x, &y, &z) == 1 && x == 220 && y == 49) passed++;
+        else { fprintf(stderr, "FAIL DOS VGA map projection at %d,%d\n", x, y); failed++; }
+    }
     /* Restore perspective in the same object: a map must not contaminate
      * the next normal HUD projection with its constant divisor. */
     v.ortho_w=0; gpu_test_draw(r,&v,128,128);
     {float p[3]={8000,0,-500000};int x,y,z; if(glr_dos_project(r,p,&x,&y,&z)==1&&x<70)passed++;else failed++;}
     auxiliary_projection_checks(r,&v,&passed,&failed);
     sky_rotation_checks(r,pal,&passed,&failed);
+    /* An inset at the lower left still owns only its own color and depth. */
+    {
+        static const float background[4] = {1, 0, 1, 1};
+        unsigned char inside[4], right[4], above[4];
+        v.solo = 1;
+        rb_frame(64, 48);
+        rb_target(0);
+        rb_clear(background, 1, 1);
+        glr_draw_rect(r, &v, 0, 0, 24, 16);
+        gpu_test_read_rgba(23, 15, 1, 1, inside);
+        gpu_test_read_rgba(24, 15, 1, 1, right);
+        gpu_test_read_rgba(23, 16, 1, 1, above);
+        if (gpu_test_ok() && inside[0] == 0 && inside[2] == 0 &&
+            right[0] == 255 && right[2] == 255 && !memcmp(right, above, sizeof right)) passed++;
+        else { fprintf(stderr, "FAIL auxiliary view at origin clears outside its own rectangle\n"); failed++; }
+    }
     glr_destroy(r);rb_quit();SDL_DestroyWindow(window);SDL_Quit();
     printf("Mercs orthographic GPU: %d passed, %d failed\n",passed,failed);return failed?1:0;
 }

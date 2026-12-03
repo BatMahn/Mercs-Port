@@ -87,6 +87,9 @@ int main(int argc, char **argv)
         for (i = 0; i < got; i++) { if (fabs(buf[i*2]) > l) l = fabs(buf[i*2]); if (fabs(buf[i*2+1]) > r) r = fabs(buf[i*2+1]); }
         CHECK(fabs(l / full - 128.0 / 255.0) < 0.02 && r == 0, "per-channel volume (L=128, R=0)"); } }
     cdaudio_close(cd);
+    o.data_sectors = UINT32_MAX;
+    CHECK(cdaudio_open(&cd, argv[1], &o) != 0 && cd == NULL, "a disc outside the packed MSF range is rejected");
+    cdaudio_close(cd);
 
     printf("datapath (against the real install)\n");
     CHECK(dp_add_root(argv[2]) == 0, "add install folder as root");
@@ -98,8 +101,8 @@ int main(int argc, char **argv)
     f = dp_fopen("SAVES\\..", "rb");
     CHECK(f == NULL, "no directory traversal through fopen");
     f = dp_fopen("PORTTEST.TMP", "wb");
-    CHECK(f != NULL, "write creates a new file in the first root");
-    if (f) { fclose(f); dp_resolve("porttest.tmp", path, sizeof path); remove(path); }
+    CHECK(f == NULL, "adding a read root does not authorize writes");
+    if (f) fclose(f);
 
     if (argc > 3) {
         unsigned char *a = NULL, *b = NULL;

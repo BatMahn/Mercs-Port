@@ -108,7 +108,7 @@ def main():
                      "results", "result_transport", "career"):
             run("test_mercs_" + name)
         run("test_mercs_return", archive)
-        run("test_mercs_ai_transport", archive, private("ai"))
+        run("test_mercs_ai_transport", archive, private("ai"), "--dos")
         run("test_mercs_ground", archive)
         run("test_mercs_projectile_terrain", archive, glide_archive, titanium_archive)
         run("test_mercs_projectile_effect_points")

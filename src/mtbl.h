@@ -12,7 +12,7 @@
  *   L-0x2e byte            1: all dependency items must hold; 0: any one
  *   L-0x2a 8 x {char type, u8 node, u8 table, pad}
  *                          'C' that node finished, 'S' succeeded, 'F' failed
- *   L-0x0a u32             timer delay (game ticks)
+ *   L-0x0a u32             timer delay (whole mission seconds)
  *   L-0x05 'M' / 'O' / 'N' main / optional objective / internal step
  *   L-0x02 u16 id, L+0   start radio message (SNDS)
  *   L+0x09 u16 id, L+0x0b finish radio message
@@ -91,7 +91,7 @@ const char *mtbl_kind_name(uint32_t kind);
 /* ---- interpreter (runs the tables the way the engine's runtime does) ---- */
 
 #define MTBL_MAX_TABLES 64
-enum { MTBL_WAITING = 0, MTBL_ACTIVE = 3, MTBL_OK = 5, MTBL_FAILED = 6 };
+enum { MTBL_WAITING = 0, MTBL_ACTIVE = 3, MTBL_OK = 5, MTBL_FAILED = 6, MTBL_PROTECT_LOSS = 8 };
 
 typedef struct {
     void *user;
@@ -106,11 +106,14 @@ typedef struct {
     void (*finished)(void *user, int table, int node, int ok);
     /* a node became active (its start radio message) */
     void (*started)(void *user, int table, int node);
+    /* DOS announces a star result within the pass, as soon as it is assigned. */
+    void (*resolved)(void *user, int table, int result);
 } mtbl_world;
 
 typedef struct {
     mtbl_table tables[MTBL_MAX_TABLES];
     int        table_count;
+    int        player_table, dos;
     uint8_t    state[MTBL_MAX_TABLES][MTBL_MAX_NODES];
     int32_t    started[MTBL_MAX_TABLES][MTBL_MAX_NODES];   /* time the node became active, -1 */
     int32_t    ended[MTBL_MAX_TABLES][MTBL_MAX_NODES];     /* time it succeeded / failed, -1 (node +0x6b) */

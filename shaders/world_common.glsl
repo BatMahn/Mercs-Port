@@ -9,6 +9,7 @@
 // camera, lights, the DOS projection), block 1 (WorldDraw) per batch. Every member keeps the name the OpenGL program's
 // uniform had; arrays of vec3 / int became vec4 / ivec4 (std140 strides).
 
+#define DOS_LOCAL_LIGHTS 32
 layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
     mat4  u_mvp;
     mat4  u_view;
@@ -46,7 +47,7 @@ layout(std140, set = UBO_SET, binding = 0) uniform WorldFrame {
     int   u_dos_mlit_n;   // the mission's MLIT point lights (0 with Multiple Lights off): xyz GL position, w the box half size
     int   u_dos_near;     // the DOS world polygons' near plane, camera z in quarter cm: the view's +0x3c x 4 (0x504c1 -> 0x49fbc)
     int   u_dos_zhw;      // the view's +0x94 (zoom 16.16 x the half width): a textured corner's 1/z is (+0x94 << 16) / z (0x49e48)
-    vec4  u_dos_mlit[4];
+    vec4  u_dos_mlit[DOS_LOCAL_LIGHTS];
     ivec4 u_dos_ri[4];        // the DOS camera rows as MW2.EXE's Q27 integers (x, y, z rows; xyz) and the eye (row 3, xyz)
     ivec4 u_pit_rank4[128];   // u_pit_rank[512] (GLR_PIT_MAX), four to an ivec4
 };
@@ -158,29 +159,21 @@ float dos_cos(vec3 Lf, vec3 n) {
   int r = abs(v) / t; r = v < 0 ? -r : r;
   return float((r << 16) >> 16);   /* (a short) */
 }
-/* the point lights whose box (+-w, inclusive) holds any corner of the polygon whose fan starts at triangle t (MW2.EXE
- * 0x4f5f8 tests the polygon's corners; 0x4f6c8 and 0x4fa4c then light all of it): bit i for u_dos_mlit[i]. -1 while
- * the polygon is not known (each point tested alone) */
-int g_dos_lmask = -1;
-int dos_poly_lmask(int t) {
-  int m = 0;
-  for (int k = 0; k < 16; k++) {
-    int b = 3 * (t + k);
-    for (int c = 0; c < 3; c++) {
-      vec3 w = vec3(dos_float((b + c) * 13), dos_float((b + c) * 13 + 1), dos_float((b + c) * 13 + 2));
-      for (int i = 0; i < 4; i++) {
-        if (i >= u_dos_mlit_n) break;
-        if (all(lessThanEqual(abs(u_dos_mlit[i].xyz - w), vec3(u_dos_mlit[i].w)))) m |= 1 << i;
-      }
-    }
-    if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) break;
+uint dos_active_lights() {
+  return u_dos_mlit_n > 0 ? 0xffffffffu >> uint(DOS_LOCAL_LIGHTS - u_dos_mlit_n) : 0u;
+}
+/* A light applies to the whole polygon if its box contains any corner (0x4f5f8). */
+uint dos_corner_lights(vec3 p, uint candidates) {
+  uint hits = 0u;
+  while (candidates != 0u) {
+    int i = findLSB(candidates);
+    uint bit = 1u << uint(i);
+    candidates ^= bit;
+    if (all(lessThanEqual(abs(u_dos_mlit[i].xyz - p), vec3(u_dos_mlit[i].w)))) hits |= bit;
   }
-  return m;
+  return hits;
 }
-bool dos_lit_by(int i, vec3 p) {
-  return g_dos_lmask >= 0 ? (g_dos_lmask & (1 << i)) != 0 : all(lessThanEqual(abs(u_dos_mlit[i].xyz - p), vec3(u_dos_mlit[i].w)));
-}
-float dos_vertex_level(vec3 p, vec3 tn, float C) {
+float dos_vertex_level(vec3 p, vec3 tn, float C, int pstart, uint lights) {
   /* 0x4f79f pushes the vertex normal +0x28, +0x24, +0x20 to 0x4d246 (the polygon's 0x4d20e: +0x14, +0x18, +0x1c), so a
    * vertex sees the light's x against its normal's z and z against x: in game axes nv = (nz, ny, nx), here (GL z = -game
    * z) (-nz, ny, -nx) */
@@ -190,12 +183,20 @@ float dos_vertex_level(vec3 p, vec3 tn, float C) {
   float f = nl > 0.0 && ll > 0.0 ? dos_cos(Lv, nv) : 127.0;
   float light = u_dos_amb + (u_dos_light != 0 ? max(0.0, trunc(f * u_dos_intensity / 128.0)) : 0.0);
   if (u_dos_fogdist > 0.0) { int key = int(max(dos_camz(p), 0.0)); light = max(0.0, light - float((int(uint(key) << 11) / int(u_dos_fogdist)) >> 4)); }
-  for (int i = 0; i < 4; i++) {
-    if (i >= u_dos_mlit_n || light >= 128.0 || nl <= 0.0 || u_dos_fogpal != 0) break;   /* 0x4f84a: not with a fog table */
-    vec3 d = u_dos_mlit[i].xyz - p;
-    if (!dos_lit_by(i, p)) continue;
-    float lp = length(d), fi = lp > 0.0 ? trunc(128.0 * dot(nv, d / lp)) : 128.0;
-    if (fi > 0.0) light = min(128.0, light + fi);
+  if (u_dos_mlit_n > 0 && u_dos_fogpal == 0 && light < 128.0 && nl > 0.0) {
+    vec3 anchor = p;
+    int first = (pstart & 0x00ffffff) - 1;
+    if (first >= 0) anchor = vec3(dos_float(first * 13), dos_float(first * 13 + 1), dos_float(first * 13 + 2));
+    else lights = dos_corner_lights(p, dos_active_lights());
+    while (lights != 0u && light < 128.0) {
+      int i = findLSB(lights);
+      lights ^= 1u << uint(i);
+      /* 0x4f855 prepares one vector from the polygon's first corner.
+       * Each corner uses its own normal with that vector (0x4f97d). */
+      vec3 d = floor(u_dos_mlit[i].xyz + 0.5) - floor(anchor + 0.5);
+      float fi = all(equal(d, vec3(0.0))) ? 128.0 : dos_cos(d, nv);
+      if (fi > 0.0) light = min(128.0, light + fi);
+    }
   }
   return clamp(floor(floor(C / 2.0) * light / 1088.0), 0.0, 15.0);
 }
@@ -217,7 +218,8 @@ float dos_vertex_level(vec3 p, vec3 tn, float C) {
     VLOC(10) flat VARY float v_dkey; \
     VLOC(11) noperspective VARY vec4 v_np; \
     VLOC(12) VARY vec2 v_fogmap; \
-    VLOC(13) flat VARY int v_pstart;
+    VLOC(13) flat VARY int v_pstart; \
+    VLOC(14) flat VARY uint v_lights;
 #define VLOC(n) layout(location = n)
 #define v_texsel v_i0.x
 #define v_emask v_i0.y

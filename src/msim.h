@@ -17,6 +17,7 @@
 #include "prj.h"
 #include "mercsresult.h"
 #include "mercssalvage.h"
+#include "mercsparticles.h"
 
 #define MSIM_MAX_NAVS 64
 
@@ -32,8 +33,10 @@ typedef struct {
     int     base_rot_ok;
     int32_t health_q16;      /* registered parts start at16HP; exact zero survives */
     int     destructible;   /* original registered detached/model objects only, not generic chunks */
-    int32_t until;           /* ticks */
+    int32_t until;           /* expiry tick, or remaining visible ticks for DOS chunks */
     int     moving;
+    uint8_t dos_motion_slot; /* one-based DOS physics pool slot, zero for Windows */
+    uint8_t dos_chunk_slot;  /* authored DOS XPLO11 model slot */
 } msim_debris;
 
 typedef struct {
@@ -69,7 +72,8 @@ typedef struct {
     int   prox;                  /* +0x38 bit 0x8000: guidance found it within 1 m of the target's position (0x10045910);
                                   * the next tick it hits the target there (0x10044f60) */
     int   ams_distance;          /* Mercs projectile+0x54: -1 untried,0 rejected,positive intercept distance cm. */
-    unsigned id;                 /* serial number, 1.. (shots are not kept in order: the camera follows one by id) */
+    unsigned id;                 /* serial number used by the ordnance camera */
+    int   dos_slot;              /* one-based BTHG slot, zero for an unbound projectile */
     float aim_o[3], aim_d[3];    /* TEST ONLY: the player's aim line when it was fired (the eye, the reticle's direction) */
     int   first;                 /* drawing only: the first projectile of its weapon's volley (combat volley_start) - the
                                   * Titanium engine gives that one a light (mercsw 0x1006c470 / 0x1006cd6c) */
@@ -94,13 +98,19 @@ typedef struct {
     int         *armed;          /* actor has a loadout */
     combat_unit  player_unit;    /* the player's mech (TBR00STD unless set) */
     int          player_attacks; /* 1: the player fires (at player_target, or the nearest enemy in range) */
+    int          player_jet_input; /* DOS controller input after player movement */
+    int          player_masc, player_masc_gait; /* DOS switch and authored gait-key flag */
+    int32_t      player_masc_roll_at; /* mission tick of the last malfunction roll */
     uint32_t     player_fire_mask; /* weapons that fire (bit i = weapon i); 0 = all */
     int          player_target;  /* actor index the player aims at, -1 = nearest */
     float        player_heading; /* the start point's facing (degrees) */
     float        player_facing;  /* the player's current heading (updated by the front end) */
     unsigned     rng;
+    ai_dos_rng   dos_rng;
     msim_shot    shots[MSIM_MAX_SHOTS];
     int          shot_count;
+    int16_t      dos_shot_kinds[255]; /* BTHG projectile kinds in allocation and impact order */
+    int          dos_shot_kind_count;
     mech3d       pl_mech;        /* the player's collision model (Timber Wolf) */
     int          pl_mech_ok;
     float       *height;         /* per actor: model height (cm), for muzzle and aim points */
@@ -121,9 +131,12 @@ typedef struct {
     int          ai_ok;
     combat_planet planet;        /* the mission's PLNT values */
     int          sound_range_m;  /* Original CLIM payload+4 signed meters; zero disables its range gate. */
+    float        sound_listener[3];
+    int          sound_listener_ok, sound_listener_cockpit;
     /* called for every projectile launched; first = the volley's first (weapon sound) */
     void       (*on_shot)(void *user, int weapon, int owner, int first, float x, float z);
     int          shot_loc;       /* during a player's on_shot (owner -1): the weapon's MEK location (slot +0x28) */
+    int          shot_sound_variant; /* DOS playback-rate table index during on_shot, -1 when silent */
     /* weapon effects (fx.h): type and position (cm, game coordinates) - impacts on mechs and the
      * ground (engine 0x10045d00), and a mech's death explosion */
     void       (*on_effect)(void *user, int type, const float pos[3]);
@@ -137,10 +150,14 @@ typedef struct {
      * integer delta used for creation and damage; redraws do not advance life. */
     void       (*on_effect_tick)(void *user, int frame_ticks);
     int        (*on_effect_retains)(void *user, int instance, unsigned generation);
-    /* Original Mercs palette-particle producers: kind1 missile frame movement,
-     * kind3 ballistic launch (DOS63fa8/66458, 3dfx10052654/1000beef).
+    /* Original Mercs palette-particle producers: missile and debris smoke,
+     * plus ballistic launches (DOS 0x63fa8/0x3684c/0x66458).
      * Visual observer only: it must not mutate simulation state or its RNG. */
     void       (*on_particle)(void *user, int kind, const float origin[3], const float delta[3]);
+    mercs_particles *dos_particles; /* missile smoke draws from the DOS mission RNG */
+    int32_t      dos_particle_far;
+    fx_defs     *dos_fx_defs;      /* authored slots used by the headless effect pool */
+    fx_world    *dos_fx_world;     /* created only when there is no effect frontend */
     int          fx_delta_ticks; /* integer difference of the retained 182-Hz clock; physics still uses float dt */
     int          fx_player_hit;   /* while on_effect runs for a hit on the player still alive: the effect type's flag 0x4000
                                    * (0x10045557) - its sound is not halved in the cockpit (0x1004643b) */
@@ -156,6 +173,7 @@ typedef struct {
     int          fx_refused;      /* set by on_effect when the effect pool refused the effect (0x10045d00: a neighbour of the
                                   * type within 5 m, or no free slot) - then neither the effect nor its chunks */
     void       (*on_sound)(void *user, int sound, const float pos[3]);   /* a positional sound at pos (footsteps ...); -1 = the collision clang; pos NULL = a cockpit sound at volume 0x32 */
+    void       (*on_rate_sound)(void *user, int sound, const float pos[3], unsigned rate_variant, int mirror);
     void       (*on_radio)(void *user, const char *sound);   /* a mission radio message (SNDS name), voice channel */
     /* the player's death sequence starts (controller case 4's first run, 0x1001a180: 0x1001be40 the death explosion), just
      * before its explosion: the front end moves the camera then, as the engine's player input 0x1001adf0 (state 4:
@@ -205,6 +223,7 @@ typedef struct {
     prj_archive *arch;
     float       *online_at;      /* per actor: sim ms the mech comes online (start-up, engine 0x1001a180 state 0 -> 2) */
     float        player_online_at;
+    unsigned     player_startup_sound_variant;   /* DOS MECTURX2 playback-rate table index */
     unsigned    *fly_seen;       /* [actor + 1] (0 the player): the blown-off locations already sent flying (blow_offs) */
     float       *radius;         /* per actor: contact radius, cm (MGEO int[6]; engine 0x1000ba20 touches at r1 + r2) */
     float        player_radius;
@@ -391,6 +410,7 @@ void msim_step(msim *s, int32_t dt_ms);
  * up..."): the mech is up again and the start-up runs - online 0x43e + rand(0x16a) ticks later (0x1001ab71). Returns 0
  * (nothing done) while a heat shutdown is still pending and not overridden. */
 int  msim_player_restart(msim *s);
+void msim_landing_sound(msim *s, const float pos[3], float vy);
 /* Skip the end-sequence wait (the engine's key during the ending), or abort a running mission. */
 void msim_end_now(msim *s);
 /* the nuclear effect and its expanding area damage at actor a (cheat "itsdabooomb") */

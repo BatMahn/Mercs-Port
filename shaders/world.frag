@@ -60,11 +60,29 @@ vec3 ti_light(vec3 nn) {
     
 
 vec3 dos_colour(float idx) { return texture(u_dos_tab, vec2((idx + 0.5) / 256.0, 16.5 / 17.0)).rgb; }
+float dos_shadow_index(float idx) {
+  if (u_shadow < 2) return idx;
+  // The mask records how many projected polygons cover each pixel.
+  // Each one applies the same LUMA row to the index already there.
+  ivec2 offset = ivec2(u_vpo.x, u_fbh - u_vpo.y - u_vp.y);
+  ivec2 size = textureSize(u_ptab, 0);
+  ivec2 xy = ivec2(gl_FragCoord.xy) - offset + ivec2(0, size.y - int(u_vp.y));
+  xy = clamp(xy, ivec2(0), size - 1);
+  int count = int(texelFetch(u_ptab, xy, 0).r * 255.0 + 0.5);
+  if (u_shadow == 2) return count > 0 ? 0.0 : idx;   /* DOS inset shadow fill, 0x50938 */
+  int index = int(idx);
+  for (int i = 0; i < count; i++) {
+    int next = int(texelFetch(u_dos_tab, ivec2(index, u_shadow - 2), 0).r * 255.0 + 0.5);
+    if (next == index) break;
+    index = next;
+  }
+  return float(index);
+}
 #if DOS_LOOK
 vec4 dos_texture_tap(vec2 uv, float lev, bool keyed) {
   vec4 t = textureLod(u_tex, uv, 0.0); float idx = floor(t.r * 255.0 + 0.5);
   if (lev >= 0.0) idx = floor(texture(u_dos_tab, vec2((idx + 0.5) / 256.0, (lev + 0.5) / 17.0)).r * 255.0 + 0.5);
-  float a = keyed ? t.a : 1.0; return vec4(dos_colour(idx) * a, a);
+  float a = keyed ? t.a : 1.0; return vec4(dos_colour(dos_shadow_index(idx)) * a, a);
 }
 vec4 dos_texture_filtered(vec2 uv, float lev, bool keyed) {
   vec2 size = vec2(textureSize(u_tex, 0)), p = uv * size - 0.5, w = fract(p), c = (floor(p) + 0.5) / size;
@@ -78,23 +96,13 @@ vec4 dos_gclip(int i) { int b = i * 13; vec4 q = u_mvp * vec4(dos_float(b), dos_
 float dos_gshade(int i, float g, float ramp) {
   int b = i * 13;
   if (world_vtx[i * 25 + 20] > 3.5)   /* each corner at its own level (0x4f6c8 -> the span's +0x2c), not the polygon's */
-    g = (dos_dnib(dos_vertex_level(vec3(dos_float(b), dos_float(b + 1), dos_float(b + 2)), vec3(world_vtx[i * 25 + 17], world_vtx[i * 25 + 18], world_vtx[i * 25 + 19]), floor(dos_float(b + 10) + 0.5)), v_dnib) + 1.0) / 16.0;
+    g = (dos_dnib(dos_vertex_level(vec3(dos_float(b), dos_float(b + 1), dos_float(b + 2)), vec3(world_vtx[i * 25 + 17], world_vtx[i * 25 + 18], world_vtx[i * 25 + 19]), floor(dos_float(b + 10) + 0.5), v_pstart, v_lights), v_dnib) + 1.0) / 16.0;
   float level = dos_gouraud_level(floor(g * 16.0 - 0.5));
   return ramp >= 0.0 ? ramp + level : dos_float(b + 7) + dos_float(b + 6) * level;
 }
 int dos_q(float p) { return (int(trunc(p * 4.0)) + 2) >> 2; }
 ivec2 dos_gvtx(vec4 q) { vec2 p = q.xy / q.w * 0.5 * u_vp; ivec2 c = ivec2(u_vp) / 2; return ivec2(c.x + dos_q(p.x), c.y - dos_q(p.y)); }
   
-ivec2 dos_gchain(ivec2 V[20], int C[20], int m, int top, int dir, int y, int ybot) {
-  int a = top, b = (a + dir + m) % m, r0 = V[top].y;
-  for (int g = 0; g < 20 && V[b].y == V[a].y && b != top; g++) { a = b; b = (a + dir + m) % m; }
-  int cnt = V[b].y - V[a].y, yq = y == ybot && y > r0 ? y - 1 : y;
-  for (int g = 0; g < 20 && yq >= r0 + cnt && b != top; g++) { r0 += cnt; a = b; b = (a + dir + m) % m; cnt = V[b].y - V[a].y; if (cnt == 0) cnt = 1; }
-  if (cnt == 0) cnt = 1;
-  uint t = uint(y - r0);
-  return ivec2(int(uint(V[a].x * 65536 + 0x8000) + t * uint(dos_idiv((V[b].x - V[a].x) * 65536, cnt))),
-               int(uint(C[a] + 0x8000) + t * uint(dos_idiv(C[b] - C[a], cnt))));
-}
 /* the textured light pass's checkerboard (0x7bd2c: the pixel pairs' accumulators offset by 0xc1258 / 0xc125c, swapped
  * every row): DOSBox, every LUMA row mapped to one colour, OUT3's ground - half a level (0x7fff) up where x + y is even;
  * dos_shading=smooth: its mean */
@@ -111,7 +119,7 @@ int dos_udiv(int n, int d) {
 }
 ivec2 dos_tV[24]; int dos_tA[24], dos_tB[24]; float dos_tT[24];   /* the walked corners: screen point, source corners, near-plane t */
 int dos_tLv[24]; ivec3 dos_cB[24];   /* the corners' levels (16.16); the 2D clipper's output buffer */
-ivec3 dos_tUV[24], dos_cU[24];   /* a textured corner's u / z, v / z and 1 / z (0x49e48), and the clipper's copy */
+ivec3 dos_tUV[24], dos_cU[24];   /* perspective u / z, v / z, 1 / z or affine 16.16 u, v; clipper's copy */
 /* signed (d * f + 0x20000000) >> 30 over the full 64-bit product, as 0x7fe9c's imul / adc / shld 2 (no int64 in
  * the shader targets: 16-bit partial products) */
 int dos_q30mul(int d, int f) {
@@ -173,7 +181,7 @@ ivec2 dos_nvtx(vec3 wa, vec3 wc, int nz, float bnz) {
  * only when a corner is outside, the bounds in the order x > right, y < top, x < left, y > bottom (each only if a
  * source corner was outside it); every pass starts its output with the last corner. A cut corner sits on the bound,
  * the other coordinate and the level are (other - this) * f + 0x20000000 >> 30 from the edge's second corner. */
-int dos_tclip2d(int m) {
+int dos_tclip2d(int m, bool texture_coords) {
   int xr = int(u_vp.x) - 1, yb = int(u_vp.y) - 1, code = 0;
   for (int i = 0; i < 20; i++) {
     if (i >= m) break;
@@ -192,17 +200,28 @@ int dos_tclip2d(int m) {
       ivec3 a = ivec3(dos_tV[ia], dos_tLv[ia]), b = ivec3(dos_tV[i], dos_tLv[i]);
       int ca = ax ? a.x : a.y, cb = ax ? b.x : b.y;
       bool ina = hi ? ca <= bound : ca >= bound, inb = hi ? cb <= bound : cb >= bound;
-      if (ina && o < 24) { dos_cB[o] = a; dos_cU[o] = dos_tUV[ia]; o++; }
+      if (ina && o < 24) {
+        dos_cB[o] = a;
+        if (texture_coords) dos_cU[o] = dos_tUV[ia];
+        o++;
+      }
       if (ina != inb && o < 24) {
         int f = dos_q30div(bound - cb, ca - cb);
         int oc = ax ? b.y + dos_q30mul(a.y - b.y, f) : b.x + dos_q30mul(a.x - b.x, f);
         dos_cB[o] = ivec3(ax ? bound : oc, ax ? oc : bound, b.z + dos_q30mul(a.z - b.z, f));
-        ivec3 ua = dos_tUV[ia], ub = dos_tUV[i];   /* (u / z, v / z, 1 / z the same way: 0x7fe9c's fields 3-5) */
-        dos_cU[o] = ivec3(ub.x + dos_q30mul(ua.x - ub.x, f), ub.y + dos_q30mul(ua.y - ub.y, f), ub.z + dos_q30mul(ua.z - ub.z, f)); o++;
+        if (texture_coords) {
+          ivec3 ua = dos_tUV[ia], ub = dos_tUV[i];
+          dos_cU[o] = ivec3(ub.x + dos_q30mul(ua.x - ub.x, f), ub.y + dos_q30mul(ua.y - ub.y, f), ub.z + dos_q30mul(ua.z - ub.z, f));
+        }
+        o++;
       }
     }
     m = o;
-    for (int i = 0; i < 24; i++) { if (i >= m) break; dos_tV[i] = dos_cB[i].xy; dos_tLv[i] = dos_cB[i].z; dos_tUV[i] = dos_cU[i]; }
+    for (int i = 0; i < m; i++) {
+      dos_tV[i] = dos_cB[i].xy;
+      dos_tLv[i] = dos_cB[i].z;
+      if (texture_coords) dos_tUV[i] = dos_cU[i];
+    }
     if (m < 3) return m;
   }
   return m;
@@ -217,27 +236,27 @@ int dos_tlevel(int k) {
     wa = mix(wa, vec3(dos_float(ib * 13), dos_float(ib * 13 + 1), dos_float(ib * 13 + 2)), t);
     na = mix(na, vec3(world_vtx[ib * 25 + 17], world_vtx[ib * 25 + 18], world_vtx[ib * 25 + 19]), t);
   }
-  return int(dos_dnib(dos_vertex_level(wa, na, floor(dos_float(ia * 13 + 10) + 0.5)), v_dnib)) << 16;
+  return int(dos_dnib(dos_vertex_level(wa, na, floor(dos_float(ia * 13 + 10) + 0.5), v_pstart, v_lights), v_dnib)) << 16;
 }
 /* one side's edge segment at row y: (its upper corner, its lower corner, rows down it, its row count) */
-ivec4 dos_tseg(int m, int top, int dir, int y, int ybot) {
-  m = clamp(m, 1, 20); top = clamp(top, 0, m - 1);   /* (llvmpipe runs this for lanes that returned too: keep their indices in range) */
-  int a = top, b = (a + dir + m) % m;
-  int yq = y == ybot && y > dos_tV[top].y ? y - 1 : y;
-  /* The DOS edge walker skips zero-row edges at every vertex (0x7c1c0). */
-  for (int g = 0; g < 22 && b != top; g++) {
-    if (dos_tV[b].y > dos_tV[a].y && yq < dos_tV[b].y) break;
-    a = b;
-    b = (a + dir + m) % m;
+ivec4 dos_tseg(int m, int top, int top_row, int dir, int y, int ybot) {
+  m = clamp(m, 1, 24);
+  top = clamp(top, 0, m - 1);
+  int stride = dir < 0 ? m - 1 : 1;
+  int yq = y == ybot && y > top_row ? y - 1 : y;
+  /* Derive the corners from the loop counter. Wine's DXIL translation
+   * misreads the chained array indices carried by the old edge loop. */
+  for (int edge = 0; edge < 24; edge++) {
+    int a = (top + stride * edge) % m, b = (a + stride) % m;
+    int ra = dos_tV[a].y, rb = dos_tV[b].y;
+    if (b == top || (rb > ra && yq < rb)) return ivec4(a, b, y - ra, max(rb - ra, 1));
   }
-  int r0 = dos_tV[a].y, cnt = max(dos_tV[b].y - r0, 1);
-  return ivec4(a, b, y - r0, cnt);
+  return ivec4(top, top, y - top_row, 1);
 }
 /* the edge's value at the row: the upper corner's plus the rows x the truncated per-row step (0x7b43e's idiv) */
 int dos_tstep(int ca, int cb, ivec4 g) { return int(uint(ca) + uint(g.z) * uint(dos_udiv(cb - ca, g.w))); }
 /* one side's edge at row y, as dos_gchain: (x 16.16 with its + 0x8000, the level from the corners' exact 16.16) */
-ivec2 dos_tchain(int m, int top, int dir, int y, int ybot) {
-  ivec4 g = dos_tseg(m, top, dir, y, ybot);
+ivec2 dos_tchain(ivec4 g) {
   return ivec2(dos_tstep(dos_tV[g.x].x * 65536 + 0x8000, dos_tV[g.y].x * 65536 + 0x8000, g), dos_tstep(dos_tLv[g.x], dos_tLv[g.y], g));
 }
 ivec3 dos_tuvchain(ivec4 g) {
@@ -249,6 +268,12 @@ int dos_tdiv(int n, int w) { return int(uint(dos_muldiv(n, 1 << 30, w)) + 0x8000
 /* corner k of a polygon stored as a fan from vertex s with n corners: (s, s+1, s+2), (s+3, s+4, s+5) ... - the
  * corners s, then each triangle's second (s + 3t + 1), the last triangle's third */
 int dos_fan(int s, int n, int k) { return k == 0 ? s : k == n - 1 ? s + 3 * (n - 3) + 2 : s + 3 * (k - 1) + 1; }
+int dos_fan_count(int s) {
+  for (int t = 0; t < 16; t++) {
+    if (((int(dos_float((s + 3 * t) * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) return t + 3;
+  }
+  return 0;
+}
 /* a textured polygon's light (MW2.EXE 0x49e48 -> 0x7fe9c -> 0x7b43e / 0x7d7f0): its corners' own levels (0x4f6c8, as
  * 16.16 with no rounding) walked down the polygon's left and right edges from its top corner, then across the span in
  * pixel pairs (the step (right - left) / max(width / 2, 1)), the light pass (0x7bd2c) reading the integer part after
@@ -256,6 +281,7 @@ int dos_fan(int s, int n, int k) { return k == 0 ? s : k == n - 1 ? s + 3 * (n -
  * their own position and interpolated normal. -1 when the polygon cannot be walked (the caller keeps the GPU's level). */
 ivec2 dos_ttexel = ivec2(0); bool dos_tok = false, dos_tbad = false;   /* the texel dos_tex_level's walk found for this pixel; a corner it can't take */
 bool dos_tflat = false;
+bool dos_affine_texture() { return v_texsel < 0 && ((-v_texsel) & 8) != 0; }
 /* the polygon's texel at this pixel: the walk's, masked by the size the span walker gets (0x4ed80: the rows, at most
  * 128 and at most the width; minus 1 for both u and v), else the GPU's (its pixel centre is half a pixel past the
  * walk's integer position, which about cancels the walk's + 0x8000: rounding the GPU's coordinate instead measured
@@ -274,10 +300,10 @@ ivec3 dos_tuvw(int u16, int v16, int z) {
   int w = int(uint(dos_muldiv(u_dos_zhw, 65536, max(z, 1))));
   return ivec3(dos_q30mul(u16, w), dos_q30mul(v16, w), w);
 }
-ivec3 dos_tcorner_uv0(int ia, int ic, int nz, float bnz) {
+ivec3 dos_tcorner_uv0(int ia, int ic, int nz, float bnz, bool affine) {
   int ua = int(dos_float(ia * 13 + 6)) << 16, va = int(dos_float(ia * 13 + 7)) << 16;
   int za = int(dos_camz(vec3(dos_float(ia * 13), dos_float(ia * 13 + 1), dos_float(ia * 13 + 2))));
-  if (ic < 0) return dos_tuvw(ua, va, za);
+  if (ic < 0) return affine ? ivec3(ua, va, 1) : dos_tuvw(ua, va, za);
   /* 0x4cd65 cuts position and UV from the same base using both signed depths.
    * Only the reciprocal depth used after clipping has a positive floor. */
   int uc = int(dos_float(ic * 13 + 6)) << 16, vc = int(dos_float(ic * 13 + 7)) << 16;
@@ -285,49 +311,53 @@ ivec3 dos_tcorner_uv0(int ia, int ic, int nz, float bnz) {
   if (!dos_clip_from_first(za, bnz)) { int t = ua; ua = uc; uc = t; t = va; va = vc; vc = t; t = za; za = zc; zc = t; }
   int dz = zc - za;
   if (dz != 0) { ua += dos_muldiv(uc - ua, nz - za, dz); va += dos_muldiv(vc - va, nz - za, dz); }
-  return dos_tuvw(ua, va, nz);
+  return affine ? ivec3(ua, va, 1) : dos_tuvw(ua, va, nz);
 }
-ivec3 dos_tcorner_uv(int ia, int ic, int nz, float bnz) {
-  ivec3 r = dos_tcorner_uv0(ia, ic, nz, bnz);
+ivec3 dos_tcorner_uv(int ia, int ic, int nz, float bnz, bool affine) {
+  ivec3 r = dos_tcorner_uv0(ia, ic, nz, bnz, affine);
   /* Original integer UVs can repeat many times across a polygon. The span
    * walker wraps the resulting texel with the texture mask in dos_tfetch. */
   vec2 c0 = vec2(dos_float(ia * 13 + 6), dos_float(ia * 13 + 7)), c1 = ic >= 0 ? vec2(dos_float(ic * 13 + 6), dos_float(ic * 13 + 7)) : c0;
   if (r.z <= 0 || any(notEqual(fract(c0), vec2(0.0))) || any(notEqual(fract(c1), vec2(0.0)))) dos_tbad = true;
   return r;
 }
-/* the pixel's texel along the span (MW2.EXE 0x7b6c3..0x7bd27, 0x7d7f0 the same): the texel coordinates are u / z over
- * 1 / z (dos_tdiv: + 0x8000, so the texel is the nearest one, not the one the coordinate falls in) at the span's left
- * end and every 16 pixels, u / z and 1 / z stepped by 16 x (right - left) / (width + 1) truncated; between, the 16.16
- * coordinate steps by (next - this) >> 4, the last part by (the right end's - this) / its count; the texel is the
- * integer part, masked by the texture's size - 1 */
+ivec2 dos_tspan_uv(ivec3 p) { return ivec2(dos_tdiv(p.x, p.z), dos_tdiv(p.y, p.z)); }
+/* DOS projects UV at the left edge and every 16 pixels (0x7b6c3..0x7bd27).
+ * Each complete group advances (target - current) >> 4, sixteen times.
+ * At every group boundary that leaves the low four bits of the original
+ * coordinate intact. Reconstruct that boundary directly for this pixel. */
 ivec2 dos_tspan(ivec3 L, ivec3 R, int n, int k) {
-  int dU = dos_udiv(R.x - L.x, n) << 4, dV = dos_udiv(R.y - L.y, n) << 4, dW = dos_udiv(R.z - L.z, n) << 4;
-  int u = dos_tdiv(L.x, L.z), v = dos_tdiv(L.y, L.z), segs = n >> 4, sk = k >> 4, su = 0, sv = 0;
-  ivec3 P = L;
-  for (int i = 0; i < 64; i++) {
-    if (i >= segs || i > sk) break;
-    P = ivec3(uvec3(P) + uvec3(uint(dU), uint(dV), uint(dW)));
-    int eu = dos_tdiv(P.x, P.z), ev = dos_tdiv(P.y, P.z);
-    su = (eu - u) >> 4; sv = (ev - v) >> 4;
-    if (i == sk) break;
-    u += su << 4; v += sv << 4;
+  uvec3 step16 = uvec3(dos_udiv(R.x - L.x, n), dos_udiv(R.y - L.y, n), dos_udiv(R.z - L.z, n)) << 4;
+  uint group = uint(k >> 4);
+  uvec3 p = uvec3(L) + group * step16;
+  ivec2 uv = dos_tspan_uv(L);
+  if (group != 0u) {
+    uvec2 projected = uvec2(dos_tspan_uv(ivec3(p)));
+    uv = ivec2(projected - ((projected - uvec2(uv)) & 15u));
   }
-  if (sk >= segs) {
+  ivec2 step_uv;
+  if (group < uint(n >> 4)) {
+    step_uv = (dos_tspan_uv(ivec3(p + step16)) - uv) >> 4;
+  } else {
+    ivec2 delta = dos_tspan_uv(R) - uv;
     int rem = max(n & 15, 1);
-    su = dos_udiv(dos_tdiv(R.x, R.z) - u, rem); sv = dos_udiv(dos_tdiv(R.y, R.z) - v, rem);
+    step_uv = ivec2(dos_udiv(delta.x, rem), dos_udiv(delta.y, rem));
   }
-  int j = k & 15;
-  return ivec2(int(uint(u) + uint(j) * uint(su)) >> 16, int(uint(v) + uint(j) * uint(sv)) >> 16);
+  return ivec2(uvec2(uv) + uint(k & 15) * uvec2(step_uv)) >> 16;
+}
+/* At 0x7da76, 16.16 coordinates step by the truncated edge difference
+ * divided by the inclusive width. The starting texel rounds to nearest. */
+ivec2 dos_tspan_affine(ivec2 left, ivec2 right, int width, int column) {
+  ivec2 step_uv = ivec2(dos_udiv(right.x - left.x, width), dos_udiv(right.y - left.y, width));
+  return ivec2(uvec2(left) + uvec2(0x8000u) + uint(column) * uvec2(step_uv)) >> 16;
 }
 float dos_tex_level() {
   int s = (v_pstart & 0x00ffffff) - 1;
+  bool affine = dos_affine_texture();
   dos_tok = false; dos_tbad = false; dos_tflat = false;
   if (s < 0) return -1.0;
   for (int i = 0; i < 24; i++) { dos_tV[i] = ivec2(0); dos_tA[i] = s; dos_tB[i] = s; dos_tT[i] = 0.0; dos_tLv[i] = 0; dos_tUV[i] = ivec3(0, 0, 1); }   /* (every lane's reads stay in the buffer) */
-  int n = 0, m = 0, first = 0;
-  for (int t = 0; t < 16; t++) {   /* the fan's corners: s, then each triangle's second, the last one's third too */
-    if (((int(dos_float((s + 3 * t) * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { n = t + 3; break; }
-  }
+  int n = dos_fan_count(s), m = 0, first = 0;
   if (n < 3) return -1.0;
   /* the near plane (0x49fbc): corners at camera z <= the near are behind; a crossing edge gets a corner on the plane
    * (0x4cd65: camera x, y and normal interpolated, z = the near) */
@@ -345,9 +375,9 @@ float dos_tex_level() {
       vec3 nc = vec3(world_vtx[ic * 25 + 17], world_vtx[ic * 25 + 18], world_vtx[ic * 25 + 19]);
       float t = (nz - za) / (zc - za), ncl = length(nc);
       float bnz = ncl > 0.0 ? -nc.z / ncl : 0.0;  /* the stored normal uses render-space z */
-      dos_tV[m] = dos_nvtx(wa, wc, int(nz), bnz); dos_tA[m] = ia; dos_tB[m] = ic; dos_tT[m] = max(t, 1e-6); dos_tUV[m] = dos_tcorner_uv(ia, ic, int(nz), bnz); m++;
+      dos_tV[m] = dos_nvtx(wa, wc, int(nz), bnz); dos_tA[m] = ia; dos_tB[m] = ic; dos_tT[m] = max(t, 1e-6); dos_tUV[m] = dos_tcorner_uv(ia, ic, int(nz), bnz, affine); m++;
     }
-    if (inc && m < 20) { dos_tV[m] = dos_scr(wc); dos_tA[m] = ic; dos_tB[m] = ic; dos_tT[m] = 0.0; dos_tUV[m] = dos_tcorner_uv(ic, -1, 0, 0.0); m++; }
+    if (inc && m < 20) { dos_tV[m] = dos_scr(wc); dos_tA[m] = ic; dos_tB[m] = ic; dos_tT[m] = 0.0; dos_tUV[m] = dos_tcorner_uv(ic, -1, 0, 0.0, affine); m++; }
     if (m >= 20) break;
   }
   if (m < 3) { if (grown) discard; return -1.0; }
@@ -358,26 +388,39 @@ float dos_tex_level() {
     dos_tflat = brightest < (4 << 16);
     for (int i = 0; i < m && dos_tflat; i++) dos_tflat = dos_tLv[i] <= brightest;
   }
-  if (v_pit == 0) m = dos_tclip2d(m);   /* (not the cockpit: see dos_gouraud) */
+  if (v_pit == 0) m = dos_tclip2d(m, true);   /* (not the cockpit: see dos_gouraud) */
   if (m < 3) { if (grown) discard; return -1.0; }
-  int top = 0, ybot = dos_tV[0].y;
-  for (int i = 0; i < m; i++) { if (dos_tV[i].y <= dos_tV[top].y) top = i; ybot = max(ybot, dos_tV[i].y); }
-  if (ybot == dos_tV[top].y) discard;   /* 0x7b510 and 0x7d8c2 */
+  /* Keep the extreme row as a scalar. Loading it via the changing index
+   * lets DXC generate pointer phi instructions that vkd3d cannot read. */
+  int top = 0, ytop = dos_tV[0].y, ybot = ytop;
+  for (int i = 1; i < m; i++) {
+    int row = dos_tV[i].y;
+    if (row <= ytop) { top = i; ytop = row; }
+    ybot = max(ybot, row);
+  }
+  if (ybot == ytop) discard;   /* 0x7b510 and 0x7d8c2 */
   float px = floor(glFragCoord.x), py = floor(glFragCoord.y);
-  int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, dos_tV[top].y, ybot);
+  int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, ytop, ybot);
   if (grown && y0 != y) discard;
-  ivec2 e1 = dos_tchain(m, top, -1, y, ybot), e2 = dos_tchain(m, top, 1, y, ybot);
-  ivec4 g1 = dos_tseg(m, top, -1, y, ybot), g2 = dos_tseg(m, top, 1, y, ybot);
+  ivec4 g1 = dos_tseg(m, top, ytop, -1, y, ybot), g2 = dos_tseg(m, top, ytop, 1, y, ybot);
+  ivec2 e1 = dos_tchain(g1), e2 = dos_tchain(g2);
   if (e2.x <= e1.x) { ivec2 t2 = e1; e1 = e2; e2 = t2; ivec4 t4 = g1; g1 = g2; g2 = t4; }
   int x0 = e1.x >> 16, w = (e2.x >> 16) - x0;
   int st = w != 0 ? dos_udiv(e2.y - e1.y, max(w >> 1, 1)) : 0;
-  int k0 = int(px) - int(u_vpo.x) - x0, k = clamp(k0, 0, max(w, 0)), r = y - dos_tV[top].y;
+  int k0 = int(px) - int(u_vpo.x) - x0, k = clamp(k0, 0, max(w, 0)), r = y - ytop;
   if (grown && (k0 < 0 || k0 > w)) discard;
   /* (a pixel the GPU covers outside the walk's rows or span keeps the GPU's texel, not the clamped edge's) */
-  if (v_pit == 0 && w >= 0 && y0 == y && k0 >= 0 && k0 <= w && !dos_tbad && all(greaterThan(u_texsize, vec2(1.5)))) { dos_ttexel = dos_tspan(dos_tuvchain(g1), dos_tuvchain(g2), w + 1, k); dos_tok = true; }
+  if (v_pit == 0 && w >= 0 && y0 == y && k0 >= 0 && k0 <= w && !dos_tbad && all(greaterThan(u_texsize, vec2(1.5)))) {
+    ivec3 left = dos_tuvchain(g1), right = dos_tuvchain(g2);
+    dos_ttexel = affine ? dos_tspan_affine(left.xy, right.xy, w + 1, k) : dos_tspan(left, right, w + 1, k);
+    dos_tok = true;
+  }
   uint val = uint(e1.y) + uint(k >> 1) * uint(st);
   if (u_dos_smooth != 0) return float(int(val)) / 65536.0 + 0.25;
   return float(int((val + (((k + r) & 1) == 0 ? 0x8000u : 0u)) >> 16));   /* half a 16.16 level, relative to the span's origin */
+}
+ivec2 dos_gchain(int m, int top, int top_row, int dir, int y, int ybot) {
+  return dos_tchain(dos_tseg(m, top, top_row, dir, y, ybot)) + ivec2(0, 0x8000);
 }
 vec3 dos_gouraud(float lev, float ramp) {
   float g = (lev + 1.0) / 16.0, px = floor(glFragCoord.x), py = floor(glFragCoord.y);
@@ -388,38 +431,49 @@ vec3 dos_gouraud(float lev, float ramp) {
   int k = int(px), r = int(py);
   uint val = 0u; bool exact = false;
   if (v_texsel > 0) {
-    vec4 P[18]; float C[18]; int I[18]; ivec2 V[20]; int CF[20]; int n = 0, m = 0, s = v_texsel - 1, L1 = int(lev) + 1;
-    for (int t = 0; t < 16; t++) {
-      int b = s + 3 * t;
-      if (t == 0) { P[0] = dos_gclip(b); C[0] = dos_gshade(b, g, ramp); I[0] = b; n = 1; }
-      P[n] = dos_gclip(b + 1); C[n] = dos_gshade(b + 1, g, ramp); I[n] = b + 1; n++;
-      if (((int(dos_float(b * 13 + 12) + 0.5) % 32 / 3) & 2) != 0) { P[n] = dos_gclip(b + 2); C[n] = dos_gshade(b + 2, g, ramp); I[n] = b + 2; n++; break; }
+    int s = v_texsel - 1, n = dos_fan_count(s), m = 0, corner = s;
+    vec4 first_clip = dos_gclip(s), a = first_clip;
+    float first_level = dos_gshade(s, g, ramp), ca = first_level;
+    bool near_clipped = false;
+    if (n >= 3) {
+      cmin = 1e9; cmax = -1e9;
+      for (int i = 0; i < n; i++) {
+        bool closing = i == n - 1;
+        int next = closing ? s : dos_fan(s, n, i + 1);
+        vec4 b = closing ? first_clip : dos_gclip(next);
+        float cb = closing ? first_level : dos_gshade(next, g, ramp), da = a.z + a.w, db = b.z + b.w;
+        if (da < 0.0) near_clipped = true;
+        cmin = min(cmin, ca); cmax = max(cmax, ca);
+        if (da >= 0.0 && m < 20) {
+          int b2 = corner * 13;
+          dos_tV[m] = dos_scr(vec3(dos_float(b2), dos_float(b2 + 1), dos_float(b2 + 2)));
+          dos_tLv[m++] = int(floor(ca * 65536.0 + 0.5));
+        }
+        if ((da >= 0.0) != (db >= 0.0) && m < 20) {
+          float t = da / (da - db);
+          dos_tV[m] = dos_gvtx(mix(a, b, t));
+          dos_tLv[m++] = int(floor(mix(ca, cb, t) * 65536.0 + 0.5));
+        }
+        corner = next; a = b; ca = cb;
+      }
     }
-    cmin = 1e9; cmax = -1e9; bool near_clipped = false;
-    for (int i = 0; i < n; i++) {
-      vec4 a = P[i], b = P[(i + 1) % n]; float da = a.z + a.w, db = b.z + b.w;
-      if (da < 0.0) near_clipped = true;
-      cmin = min(cmin, C[i]); cmax = max(cmax, C[i]);
-      if (da >= 0.0) { int b2 = I[i] * 13; V[m] = dos_scr(vec3(dos_float(b2), dos_float(b2 + 1), dos_float(b2 + 2))); CF[m] = int(floor(C[i] * 65536.0 + 0.5)); m++; }
-      if ((da >= 0.0) != (db >= 0.0)) { float t = da / (da - db); V[m] = dos_gvtx(mix(a, b, t)); CF[m] = int(floor(mix(C[i], C[(i + 1) % n], t) * 65536.0 + 0.5)); m++; }
-    }
-    if (m >= 3 && v_pit == 0) {   /* the 2D screen clip first (0x7fe9c, as dos_tex_level); not the cockpit (DOSBox sweep: clipping its struts moves their levels away from DOS) */
-      for (int i = 0; i < 20; i++) { if (i >= m) break; dos_tV[i] = V[i]; dos_tLv[i] = CF[i]; }
-      m = min(dos_tclip2d(m), 20);
-      for (int i = 0; i < 20; i++) { if (i >= m) break; V[i] = dos_tV[i]; CF[i] = dos_tLv[i]; }
-    }
+    if (m >= 3 && v_pit == 0) m = min(dos_tclip2d(m, false), 20);
     if (m >= 3) {
-      int top = 0, ybot = V[0].y;
-      for (int i = 0; i < m; i++) { if (V[i].y <= V[top].y) top = i; ybot = max(ybot, V[i].y); }
-      int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, V[top].y, ybot);
+      int top = 0, ytop = dos_tV[0].y, ybot = ytop;
+      for (int i = 1; i < m; i++) {
+        int row = dos_tV[i].y;
+        if (row <= ytop) { top = i; ytop = row; }
+        ybot = max(ybot, row);
+      }
+      int y0 = int(u_vp.y) - 1 - (int(py) - int(u_vpo.y)), y = clamp(y0, ytop, ybot);
       if (!near_clipped && y0 != y) discard;
-      ivec2 e1 = dos_gchain(V, CF, m, top, -1, y, ybot), e2 = dos_gchain(V, CF, m, top, 1, y, ybot);
+      ivec2 e1 = dos_gchain(m, top, ytop, -1, y, ybot), e2 = dos_gchain(m, top, ytop, 1, y, ybot);
       if (e2.x <= e1.x) { ivec2 t2 = e1; e1 = e2; e2 = t2; }
       int x0 = e1.x >> 16, w = (e2.x >> 16) - x0;
       int st = w != 0 ? dos_idiv(e2.y - e1.y, max(w >> 1, 1)) : 0;
       k = int(px) - int(u_vpo.x) - x0;
       if (!near_clipped && (k < 0 || k > w)) discard;
-      k = clamp(k, 0, w); r = y - V[top].y;
+      k = clamp(k, 0, w); r = y - ytop;
       val = uint(e1.y) + uint(k >> 1) * uint(st); exact = true;
       cc = float(int(val)) / 65536.0;
     }
@@ -449,10 +503,13 @@ float dos_polygon_level(vec3 normal, bool has_normal, float C) {
   }
   /* MW2.EXE 0x4fb3b: test lights while under 128. Every applicable
    * light adds its positive cosine without scaling by the sun intensity. */
-  for (int i = 0; i < 4; i++) {
-    if (i >= u_dos_mlit_n || light >= 128.0 || !has_normal) break;
-    if (dos_lit_by(i, anchor))
+  if (u_dos_mlit_n > 0 && light < 128.0 && has_normal) {
+    uint lights = first >= 0 ? v_lights : dos_corner_lights(anchor, dos_active_lights());
+    while (lights != 0u && light < 128.0) {
+      int i = findLSB(lights);
+      lights ^= 1u << uint(i);
       light += max(0.0, dos_cos(u_dos_mlit[i].xyz - anchor, normal));
+    }
   }
   return dos_dnib(clamp(floor(floor(C / 2.0) * light / 1088.0), 0.0, 15.0), v_dnib);
 }
@@ -460,9 +517,6 @@ float dos_polygon_level(vec3 normal, bool has_normal, float C) {
 void main() {
   glFragCoord = vec4(gl_FragCoord.x, u_fbh - gl_FragCoord.y, gl_FragCoord.zw);
   if (u_dos != 0 && v_pit > 0 && -v_viewpos.z < 8.0) discard;
-#if DOS_LOOK
-  if ((v_pstart & 0x10000000) != 0) g_dos_lmask = (v_pstart >> 24) & 15;   /* (the vertex stage's 0x4f5f8) */
-#endif
   if(u_satellite != 0) {
     int kind=v_mapmat&61440; if(v_mapmat<0 || kind==32768 || kind==36864 || v_pit>0)discard;
     if(kind==0 || kind==16384) { int index=kind==0?(v_mapmat&255):((v_mapmat&240)+int(floor(v_mapshade+0.5)));
@@ -477,16 +531,20 @@ void main() {
     int wc = (v_emask >> 3) & 7;
     o_color = wc == 1 ? vec4(0.0, 48.0 / 255.0, 212.0 / 255.0, 1.0) : wc == 2 ? vec4(252.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0)
             : wc == 3 ? vec4(252.0 / 255.0, 204.0 / 255.0, 0.0, 1.0) : wc == 4 ? vec4(60.0 / 255.0, 0.0, 0.0, 1.0) : vec4(u_wire.rgb, 1.0); return; }
-  if (u_shadow != 0) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }
+  if (u_shadow == 1) { o_color = vec4(0.0, 0.0, 0.0, 0.45); return; }
+  if (u_shadow < 0) { o_color = vec4(1.0 / 255.0, 0.0, 0.0, 0.0); return; }
   if (u_horizon != 0) {
-    float sx = glFragCoord.x, sy = glFragCoord.y;
+    // The DOS haze polygon walks integer screen coordinates and includes
+    // the horizon row. A backdrop with no haze uses the ray at pixel center.
+    float corner = u_hz_band > 0.0 ? 0.5 : 0.0;
+    float sx = glFragCoord.x - corner, sy = glFragCoord.y + corner;
     vec3 ray = u_hz_r * (sx - u_hz_c.x) / u_hz_c.z + u_hz_u * (sy - u_hz_c.y) / u_hz_c.w + u_hz_f;
-    if (ray.y < 0.0) { o_color = vec4(dos_colour(u_hz_indices.z), 1.0); return; }
+    if (ray.y < 0.0) { o_color = vec4(dos_colour(dos_shadow_index(u_hz_indices.z)), 1.0); return; }
     float idx = u_hz_indices.x;
     if (u_hz_band > 0.0 && abs(u_hz_u.y) > 1e-6) {
       float sh = u_hz_c.y - u_hz_c.w * ((sx - u_hz_c.x) * u_hz_r.y / u_hz_c.z + u_hz_f.y) / u_hz_u.y;
       float d = sy - sh;
-      if (d >= 0.0 && d < u_hz_band) {
+      if (d >= 0.0 && d <= u_hz_band) {
         float c = mix(u_hz_indices.y, u_hz_indices.x, d / u_hz_band);
         if (u_hz_smooth != 0) {
           float e = clamp(c + 0.25, min(u_hz_indices.x, u_hz_indices.y), max(u_hz_indices.x, u_hz_indices.y)), e0 = min(floor(e), 254.0);
@@ -495,7 +553,12 @@ void main() {
         float shl = u_hz_c.y - u_hz_c.w * ((u_hz_x.x - u_hz_c.x) * u_hz_r.y / u_hz_c.z + u_hz_f.y) / u_hz_u.y;
         float shr = u_hz_c.y - u_hz_c.w * ((u_hz_x.y - u_hz_c.x) * u_hz_r.y / u_hz_c.z + u_hz_f.y) / u_hz_u.y;
         int row = int(floor(max(shl, shr) + u_hz_band - sy)), col = int(floor(sx - u_hz_x.x));
-        idx = clamp(floor(c + (((row + col) & 1) != 0 ? 1.0 : 0.5)), min(u_hz_indices.x, u_hz_indices.y), max(u_hz_indices.x, u_hz_indices.y));
+        // MW2.EXE 0x6e703 walks from the sky edge in truncated 16.16
+        // steps, with an extra half shade on alternating pixels.
+        float step16 = trunc((u_hz_indices.y - u_hz_indices.x) * 65536.0 / u_hz_band);
+        float shade16 = u_hz_indices.x * 65536.0 + (u_hz_band - d) * step16 + 32768.0;
+        if (((row + col) & 1) == 0) shade16 += 32768.0;
+        idx = clamp(floor(shade16 / 65536.0), min(u_hz_indices.x, u_hz_indices.y), max(u_hz_indices.x, u_hz_indices.y));
       }
     }
     o_color = vec4(dos_colour(idx), 1.0); return;
@@ -507,37 +570,47 @@ void main() {
      * quarter cm; 1.6 m at 640 x 480) is drawn - DOSBox REC1: the rock beside the perched external camera is cut away,
      * the rock behind it shows. The cockpit has its own (8, 0x10626) */
     if (v_pit == 0 && kind >= 1 && kind <= 3 && u_dos_near > 0 && u_dos_ortho == 0 && -v_viewpos.z * 4.0 <= float(u_dos_near)) discard;
-    if (kind == 0) { if (v_texsel > 0) dos_gouraud(0.0, -1.0); o_color = vec4(dos_colour(base), 1.0); return; }   /* (the walk's coverage: 0x6da0c) */
-    if (kind == 4) {
-      if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, -1.0, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
-      dos_tex_level(); vec4 tb = dos_tfetch(); if (tb.a < 0.5) discard; o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return; }
+    if (kind == 4 && u_dos_texture_linear != 0) {
+      vec4 t = dos_texture_filtered(v_uv / u_texsize, -1.0, true);
+      if (t.a < 0.5) discard;
+      o_color = vec4(t.rgb, 1.0); return;
+    }
     if (kind == 5) { float sh = clamp(floor(v_color.g * glFragCoord.w + dos_level_dither() + 0.00001), 0.0, 15.0);   /* (the light pass's dither) */
       if (u_dos_texture_linear != 0) { o_color = vec4(dos_texture_filtered(v_uv, sh, false).rgb, 1.0); return; }
       float tx = floor(texture(u_tex, v_uv).r * 255.0 + 0.5);
-      float idx = floor(texture(u_dos_tab, vec2((tx + 0.5) / 256.0, (sh + 0.5) / 17.0)).r * 255.0 + 0.5); o_color = vec4(dos_colour(idx), 1.0); return; }
+      float idx = floor(texture(u_dos_tab, vec2((tx + 0.5) / 256.0, (sh + 0.5) / 17.0)).r * 255.0 + 0.5); o_color = vec4(dos_colour(dos_shadow_index(idx)), 1.0); return; }
     float nl = length(v_normal);
     vec3 nf = nl > 0.0 ? -v_normal / nl : vec3(0.0);
-    if ((v_pstart & 0x40000000) != 0 ? (v_pstart & 0x20000000) != 0 : nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0) discard;   /* (the vertex stage's 0x4d3c9 when it found the polygon's first corner) */
-    if (kind == 1 || (kind == 2 && v_texsel < 0 && ((-v_texsel) & u_notex) != 0)) {
-      float lev = dos_polygon_level(nf, nl > 0.0, C);
+    if (kind != 0 && kind != 4 && ((v_pstart & 0x40000000) != 0 ? (v_pstart & 0x20000000) != 0 : nl > 0.0 && dot(v_viewpos, mat3(u_view) * nf) >= 0.0)) discard;   /* (the vertex stage's 0x4d3c9 when it found the polygon's first corner) */
+    if (kind == 0 || kind == 1 || kind == 3 || (kind == 2 && v_texsel < 0 && ((-v_texsel) & u_notex) != 0)) {
+      float lev = kind == 0 ? 0.0 : dos_polygon_level(nf, nl > 0.0, C);
       int index = int(base + lev);
+      float ramp = -1.0;
       if (kind == 1 && v_texsel > 0) {
         /* MW2.EXE 0x4966e selects the span renderer from the shaded face index. */
         bool solid = index < 0x30 || (index >= 0x60 && index <= 0x7f) ||
                      index == 0xea || index == 0xd0 || index == 0xdf;
-        vec3 ramp_colour = dos_gouraud(lev, solid ? -1.0 : float(index & 0xf0));
-        if (!solid) { o_color = vec4(ramp_colour, 1.0); return; }
+        if (!solid) ramp = float(index & 0xf0);
         if (u_dos_fogpal != 0 && index == 0xd0) index = 0xdf;
+      }
+      /* Plain fills also use the walk for coverage (0x6da0c). */
+      if (kind == 3 || (kind <= 1 && v_texsel > 0)) {
+        vec3 ramp_colour = dos_gouraud(lev, ramp);
+        if (kind == 3 || ramp >= 0.0) { o_color = vec4(ramp_colour, 1.0); return; }
       }
       o_color = vec4(dos_colour(float(index)), 1.0); return;
     }
-    if (kind == 3) { o_color = vec4(dos_gouraud(dos_polygon_level(nf, nl > 0.0, C), -1.0), 1.0); return; }
     /* the vertices' levels across the polygon (0x4f6c8), in screen space. The light pass after the texel spans (MW2.EXE
      * 0x7bd2c, 0x7deb4) steps a 16.16 level from the left edge to the right and reads its integer part (truncated, with
      * the dither) */
+    float tl = v_ticm == 4 || u_dos_texture_linear == 0 ? dos_tex_level() : -1.0;
+    if (kind == 4) {
+      vec4 tb = dos_tfetch();
+      if (tb.a < 0.5) discard;
+      o_color = vec4(dos_colour(floor(tb.r * 255.0 + 0.5)), 1.0); return;
+    }
     float lev;
     if (v_ticm == 4) {
-      float tl = dos_tex_level();
       if (dos_tflat) {
         /* 0x4ee10: keep the first texel's ramp and choose its endpoint without applying LUMA. */
         int index = (int(texelFetch(u_tex, ivec2(0), 0).r * 255.0 + 0.5) & 0xf0) | (u_dos_fogpal != 0 ? 15 : 0);
@@ -545,8 +618,12 @@ void main() {
       }
       lev = clamp(tl >= 0.0 ? floor(tl) : floor(v_gs.x + dos_level_dither() + 1.0 / 1024.0), 0.0, 15.0);
     } else lev = dos_polygon_level(nf, nl > 0.0, C);
-    if (u_dos_texture_linear != 0) { vec4 t = dos_texture_filtered(v_uv / u_texsize, lev, true); if (t.a < 0.5) discard; o_color = vec4(t.rgb, 1.0); return; }
-    if (v_ticm != 4) dos_tex_level();   /* (the walk, for the texel only) */
+    if (u_dos_texture_linear != 0) {
+      vec2 uv = dos_affine_texture() ? v_uvl : v_uv;
+      vec4 t = dos_texture_filtered(uv / u_texsize, lev, true);
+      if (t.a < 0.5) discard;
+      o_color = vec4(t.rgb, 1.0); return;
+    }
     vec4 tx = dos_tfetch(); if (tx.a < 0.5) discard;
     float ti = floor(tx.r * 255.0 + 0.5);
     /* The original span writes through all sixteen LUMA rows (0x7bdcd).
