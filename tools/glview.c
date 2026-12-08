@@ -795,6 +795,18 @@ static int32_t palette_particle_depth(void *user, int32_t z)
     return (int32_t)llround(4.0 * (-v->eye[0] * sin(yaw) * cos(pitch) -
                          v->eye[1] * sin(pitch) + ((double)z - v->eye[2]) * cos(yaw) * cos(pitch)));
 }
+static float weather_particle_depth(void *user, const float point[3])
+{
+    const glr_view *v = user;
+    const double x = (double)point[0] - v->eye[0];
+    const double y = (double)point[1] - v->eye[1];
+    const double z = (double)point[2] - v->eye[2];
+    if (v->look_rot_ok)
+        return (float)(4.0 * (x * v->look_rot[2] + y * v->look_rot[5] + z * v->look_rot[8]));
+    const double yaw = v->look_yaw * 3.141592653589793 / 180.0;
+    const double pitch = v->look_pitch * 3.141592653589793 / 180.0;
+    return (float)(4.0 * ((x * sin(yaw) + z * cos(yaw)) * cos(pitch) + y * sin(pitch)));
+}
 static void palette_particles(glr *r, const glr_view *v)
 {
     static mercs_particle_primitive source[MERCS_PARTICLE_PRIMITIVES];
@@ -806,10 +818,13 @@ static void palette_particles(glr *r, const glr_view *v)
     g_palette_particle_far = (int32_t)v->far_cull;
     if (g_world && g_sim_ok && mode >= 0 && g_palette_particles.enabled && !v->solo && !v->wire && v->ortho_w <= 0) {
         n = mercs_particles_collect(particles, palette_particle_depth, (void *)v, source, MERCS_PARTICLE_PRIMITIVES);
+        n += mercs_particles_collect_weather(particles, weather_particle_depth, (void *)v, g_sim.dos_particle_far,
+                                             source + n, MERCS_PARTICLE_PRIMITIVES - n);
         for (i = 0; i < n; ++i) {
             memcpy(primitives[i].pos, source[i].pos, sizeof source[i].pos);
             memcpy(primitives[i].end, source[i].end, sizeof source[i].end);
             primitives[i].color = source[i].color; primitives[i].line = source[i].line;
+            primitives[i].rain = source[i].rain;
         }
     }
     {

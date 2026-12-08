@@ -143,6 +143,7 @@ typedef struct {
     float torso;             /* patrol sweep, degrees */
     int   sweep_dir;
     float sweep_ticks;
+    int32_t dos_sweep_at;     /* DOS patrol torso deadline, unit +0x1c8 */
     int   wants_fire;
     int   event_cond;        /* posted event (engine +0x144), 0 = none */
     int   post_cond;         /* set by action 4: event for the group leader (msim delivers it) */

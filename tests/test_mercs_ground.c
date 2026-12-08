@@ -102,7 +102,22 @@ static void synthetic(void)
     s->player_unit.y = 0; s->units[0].y = 0;
     msim_set_world(s, &w); /* destructible world rebuild, not a new spawn */
     assert(s->player_unit.y == 0 && s->units[0].y == 0);
-    sim_delete(s);mech3d_free(&w);
+    sim_delete(s);
+
+    /* DOS player support uses the runtime window from the authored start.
+     * The NPC recovery still brings a unit up out of the same slope. */
+    msim_dos_int = 1;
+    s = sim_new(1); s->actors[0].unit_class = 1;
+    msim_set_world(s, &w);
+    assert(s->player_unit.y == 0 && s->player_unit.ground == 0);
+    assert(s->units[0].y == 2000);
+    sim_delete(s);
+    s = sim_new(0); s->player_unit.y = 650;
+    msim_set_world(s, &w);
+    assert(s->player_unit.y == 2000 && s->player_unit.ground == 2000);
+    sim_delete(s);
+    msim_dos_int = 0;
+    mech3d_free(&w);
 
     /* A roof above the road must not replace the road as spawn support. */
     memset(&w, 0, sizeof w); w.part_count = 2;
@@ -183,7 +198,23 @@ static void mission(const char *path)
     printf("PASS: TRA1 authored Thug start now %.3f cm; ordinary ground query agrees\n", s->units[thug].y);
     msim_free(s); free(s);
     for (i = 0; i < count; i++) mech3d_free(&actors[i].mech);
-    free(actors); mech3d_free(&world); prj_close(a);
+    free(actors); mech3d_free(&world);
+
+    msim_dos_int = 1;
+    assert(world3d_mission(a, "MCC2SCN1", 1, &world) >= 0);
+    assert(world3d_actors(a, "MCC2SCN1", &actors, &count) == 0);
+    s = calloc(1, sizeof *s); assert(s);
+    assert(msim_init(s, a, "MCC2SCN1", actors, count) == 0);
+    assert(s->player[0] == -83600 && s->player[2] == -12100 && s->player_unit.y == 0);
+    msim_set_world(s, &world);
+    assert(s->player_unit.y == 0 && s->player_unit.ground == 0);
+    s->player_vertical = 1;
+    msim_step(s, 1253);
+    assert(s->player_unit.y == 0 && s->player_unit.ground == 0);
+    puts("PASS: MCC2 DOS player starts on the ground beneath the terrain face");
+    msim_free(s); free(s);
+    world3d_free_actors(actors, count); mech3d_free(&world); prj_close(a);
+    msim_dos_int = 0;
 }
 
 /* Run normal NPC motion over the authored mission geometry. The companion

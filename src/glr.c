@@ -145,7 +145,7 @@ struct glr {
     int    par_n, par_cap;
     float  par_alpha;
     glr_palette_particle *palpar;
-    int palpar_n, palpar_cap;
+    int palpar_n, palpar_cap, palpar_solid;
     float *palpar_vertices;             /* clip4 + palette RGB, six triangle vertices per primitive */
     uint8_t palpar_palette[256][3];
     glr_sprite spr[GLR_MAX_SPRITES];
@@ -1631,7 +1631,12 @@ void glr_set_palette_particles(glr *r, const glr_palette_particle *p, int n,
         r->palpar_vertices = vertices;
         r->palpar_cap = n;
     }
-    memcpy(r->palpar, p, (size_t)n * sizeof *p);
+    r->palpar_solid = 0;
+    for (int i = 0; i < n; ++i)
+        if (!p[i].rain) r->palpar[r->palpar_solid++] = p[i];
+    int next = r->palpar_solid;
+    for (int i = 0; i < n; ++i)
+        if (p[i].rain) r->palpar[next++] = p[i];
     memcpy(r->palpar_palette, palette, sizeof r->palpar_palette);
     r->palpar_n = n;
 }
@@ -1645,12 +1650,13 @@ static void draw_palette_particles(glr *r, const float mvp[16],
 {
     static const int triangle[6] = {0, 1, 2, 0, 2, 3};
     const float width = r->F.u_vp[0], height = r->F.u_vp[1];
-    int i, nv = 0;
+    int i, nv = 0, solid_nv = 0;
     size_t offset;
     void *upload;
     if (!r->palpar_n || width <= 0 || height <= 0) return;
     for (i = 0; i < r->palpar_n; i++) {
         const glr_palette_particle *p = &r->palpar[i];
+        if (i == r->palpar_solid) solid_nv = nv;
         float q[2][4], d[2], corners[4][4], colour[3];
         const int count = p->line ? 2 : 1;
         int j, k;
@@ -1707,8 +1713,12 @@ static void draw_palette_particles(glr *r, const float mvp[16],
                 corners[j][1] = (y + (j < 2 ? -1.0f : 1.0f) / height) * q[0][3];
             }
         }
-        for (k = 0; k < 3; k++)
-            colour[k] = (float)(r->dos ? r->dos_img[16][p->color][k] : r->palpar_palette[p->color][k]) / 255.0f;
+        for (k = 0; k < 3; k++) {
+            /* DOS rain steps the underlying framebuffer index by one. The
+             * RGB backend approximates that effect with a small additive lift. */
+            if (p->rain) colour[k] = 6.0f / 255.0f;
+            else colour[k] = (float)(r->dos ? r->dos_img[16][p->color][k] : r->palpar_palette[p->color][k]) / 255.0f;
+        }
         for (j = 0; j < 6; j++) {
             float *v = r->palpar_vertices + (size_t)nv++ * 7;
             memcpy(v, corners[triangle[j]], 4 * sizeof(float));
@@ -1716,13 +1726,19 @@ static void draw_palette_particles(glr *r, const float mvp[16],
         }
     }
     if (!nv) return;
+    if (r->palpar_solid == r->palpar_n) solid_nv = nv;
     upload = rb_stream((size_t)nv * 7 * sizeof(float), &offset);
     if (!upload) return;
     memcpy(upload, r->palpar_vertices, (size_t)nv * 7 * sizeof(float));
     rb_program(RB_PROG_PARTICLE);
     rb_vertex(0, RB_STREAM, offset);
     rb_blend(RB_BLEND_OFF); rb_depth_test(1); rb_depth_write(0);
-    rb_draw(0, nv);
+    if (solid_nv) rb_draw(0, solid_nv);
+    if (nv > solid_nv) {
+        rb_blend(RB_BLEND_ADD);
+        rb_draw(solid_nv, nv - solid_nv);
+        rb_blend(RB_BLEND_OFF);
+    }
     rb_depth_write(1);
     rb_program(r->prog);
 }

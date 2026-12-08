@@ -299,6 +299,37 @@ static void original_gra1_aim_servos(void)
     puts("PASS: six original DOS GRA1 torso and pitch servo frames");
 }
 
+static void original_mcc3_patrol_sweep(void)
+{
+    /* MCC3 Sentinel's inputs after DOS 0x2e3f8 on OmarDell. */
+    static const struct { int tick, throttle, twist, deadline; } frames[] = {
+        {305, 0, -5, 369}, {348, 0, -5, 369}, {390, 0, -10, 454},
+        {432, 0, -10, 454}, {475, 0, -15, 539}, {516, 0, -15, 539},
+        {558, 0, -20, 622}, {952, 0, -45, 1016}, {993, 0, -45, 1016},
+        {1035, 0, -50, 1099}, {1078, 0, -50, 1099}, {1121, 0, -45, 1185},
+        {1771, 0, -10, 1791}, {1815, 0, -5, 1879}, {1859, 477, -5, 1879},
+        {1903, 477, 0, 1935}, {1947, 477, 5, 1979}
+    };
+    const int old_dos = ai_dos_int;
+    ai_library library = {0};
+    ai_mind mind;
+    ai_view view = {.unit_class = 1, .has_goal = 1, .goal_dist = 50000};
+    ai_init(&mind, -1);
+    mind.state = AI_GODIRECT;
+    ai_dos_int = 1;
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; ++i) {
+        if (i == 7) { mind.twist_demand = -40; mind.dos_sweep_at = 932; }
+        if (i == 12) { mind.twist_demand = -10; mind.dos_sweep_at = 1791; }
+        mind.throttle = frames[i].throttle / 1024.0f;
+        view.now_tick = frames[i].tick;
+        ai_step(&library, &mind, &view, 0.25f);
+        assert(mind.twist_demand == frames[i].twist);
+        assert(mind.dos_sweep_at == frames[i].deadline);
+    }
+    ai_dos_int = old_dos;
+    puts("PASS: DOS MCC3 Sentinel torso sweep preserves the recorded direction and deadline");
+}
+
 static void original_player_aim_servos(void)
 {
     /* DOS GRA1 player holds Period and keypad 8, then releases them.
@@ -361,13 +392,14 @@ static void gra1_fire_profile(prj_archive *archive)
             assert(fabsf(delivered.enemy_elev - (-267418 / 65536.0f)) < 0.0001f);
             ai_mind *mind = &sim->minds[crab];
             assert(mind->twist == 0.0f && mind->pitch == 0.0f);
-            assert(mind->twist_demand == 0.0f && mind->pitch_demand == 0.0f);
-            msim_step(sim, 33);
-            assert(mind->twist == 0.0f && mind->pitch == 0.0f);
-            assert(mind->twist_demand == 0.0f && mind->pitch_demand == 0.0f);
+            assert(mind->twist_demand == 90.0f && mind->pitch_demand < 0.0f);
             msim_step(sim, 33);
             assert(mind->twist == 0.0f && mind->pitch == 0.0f);
             assert(mind->twist_demand == 90.0f && mind->pitch_demand < 0.0f);
+            const float pitch_input = mind->pitch_demand;
+            msim_step(sim, 33);
+            assert(mind->twist == msim_dos_aim_servo(0, 90, sim->fx_delta_ticks, 109));
+            assert(mind->pitch == msim_dos_aim_servo(0, pitch_input, sim->fx_delta_ticks, 36));
             msim_step(sim, 33);
             assert(mind->twist > 0.0f && mind->twist < 90.0f);
             assert(actors[crab].mech.twist == mind->twist);
@@ -654,7 +686,7 @@ static void dos_startup_controller_order(prj_archive *archive)
         const unsigned startup = sim->dos_rng.values[3 + 2 * i] % 364;
         assert(sim->minds[i].dos_fire_at == now + (int32_t)target * 18);
         assert(sim->online_at[i] == dos_tick_deadline_ms(sim->now, 1093 + startup));
-        assert(sim->minds[i].throttle == 0 && sim->minds[i].twist_demand == 0);
+        assert(sim->minds[i].throttle == 0 && sim->minds[i].twist == 0 && sim->minds[i].pitch == 0);
         assert(!sim->units[i].ai_trigger);
     }
     assert(sim->dos_rng.index == 8);
@@ -664,6 +696,94 @@ static void dos_startup_controller_order(prj_archive *archive)
     msim_dos_int = old_msim;
     ai_dos_int = old_ai;
     puts("PASS: SPA3 alternates target assignment and startup draws in DOS unit-controller order");
+}
+
+static void dos_turret_startup(prj_archive *archive)
+{
+    const int old_dos = msim_dos_int, old_ai = ai_dos_int;
+    /* MCC2 retail DOS, seed 93. The turret controller enters state 3 on
+     * the first two callbacks. At tick 335 it sets all six deadlines in
+     * unit order, with the mission AI still in state 11. */
+    static const int frames[] = {235, 287, 335};
+    static const int deadlines[] = {1431, 1612, 1528, 1750, 1769, 1769};
+    world_actor *actors = NULL;
+    mech3d world = {0};
+    msim *sim = calloc(1, sizeof *sim);
+    int count;
+    msim_dos_int = ai_dos_int = 1;
+    assert(sim && world3d_actors(archive, "MCC2SCN1", &actors, &count) == 0);
+    assert(msim_init(sim, archive, "MCC2SCN1", actors, count) == 0);
+    assert(world3d_mission(archive, "MCC2SCN1", 1, &world) > 0);
+    ai_dos_rng_seed(&sim->dos_rng, 93);
+    msim_set_world(sim, &world);
+    sim->player_vertical = 1;
+    assert(count == 11);
+    for (size_t frame = 0; frame < sizeof frames / sizeof frames[0]; ++frame) {
+        const int32_t at = (frames[frame] * 1000 + 181) / 182;
+        msim_step(sim, at - sim->now);
+        for (int i = 5; i < count; ++i) {
+            assert(actors[i].unit_class == 3 && sim->units[i].offline);
+            assert(sim->minds[i].state == AI_SHUTDOWN);
+            if (frame < 2) assert(sim->online_at[i] == INFINITY);
+            else assert(sim->online_at[i] == (float)(((deadlines[i - 5] + 1) * 1000 + 181) / 182));
+        }
+    }
+    assert(sim->dos_rng.index == 16);
+    while (msim_ticks_at(sim->now) <= 1772) {
+        const int32_t previous_tick = msim_ticks_at(sim->now);
+        msim_step(sim, 6);
+        for (int i = 5; i < count; ++i) {
+            assert(sim->units[i].offline == (previous_tick <= deadlines[i - 5]));
+            assert(sim->minds[i].state == AI_SHUTDOWN && !sim->units[i].ai_trigger);
+        }
+    }
+    msim_free(sim);
+    free(sim);
+    world3d_free_actors(actors, count);
+    mech3d_free(&world);
+    msim_dos_int = old_dos;
+    ai_dos_int = old_ai;
+    puts("PASS: MCC2 reproduces all six DOS turret startup deadlines under shutdown orders");
+}
+
+static void dos_patrol_first_drive(prj_archive *archive)
+{
+    /* MCC2 original, seed 93. The Trebuchet keeps full left steering at
+     * reactor startup, and its first published throttle is 477 of 1024. */
+    static const int frames[] = {
+        230, 280, 327, 374, 420, 467, 512, 558, 604, 650, 696, 741, 786,
+        831, 876, 921, 966, 1011, 1056, 1101, 1146, 1191, 1236, 1281,
+        1326, 1371, 1416, 1462, 1508, 1554, 1600, 1646
+    };
+    const int old_dos = msim_dos_int, old_ai = ai_dos_int;
+    world_actor *actors = NULL;
+    mech3d world = {0};
+    msim *sim = calloc(1, sizeof *sim);
+    int count;
+    msim_dos_int = ai_dos_int = 1;
+    assert(sim && world3d_actors(archive, "MCC2SCN1", &actors, &count) == 0);
+    assert(count > 0 && !strcmp(actors[0].skel, "TREBUCHE"));
+    assert(msim_init(sim, archive, "MCC2SCN1", actors, count) == 0);
+    assert(world3d_mission(archive, "MCC2SCN1", 1, &world) > 0);
+    ai_dos_rng_seed(&sim->dos_rng, 93);
+    msim_set_world(sim, &world);
+    sim->player_vertical = 1;
+    for (size_t frame = 0; frame < sizeof frames / sizeof frames[0]; ++frame) {
+        const int tick = frames[frame];
+        msim_step(sim, (tick * 1000 + 181) / 182 - sim->now);
+        if (tick >= 1371) {
+            assert(sim->minds[0].state == AI_GODIRECT && fabsf(sim->minds[0].turn + 819.2f) < 0.01f);
+            assert(sim->minds[0].throttle == (tick < 1462 ? 0 : 477.0f / 1024.0f));
+        }
+    }
+    assert(abs(actors[0].mech.origin[0] + 13018) <= 5 && abs(actors[0].mech.origin[2] - 33547) <= 5);
+    msim_free(sim);
+    free(sim);
+    world3d_free_actors(actors, count);
+    mech3d_free(&world);
+    msim_dos_int = old_dos;
+    ai_dos_int = old_ai;
+    puts("PASS: MCC2 DOS patrol retains its turn input and starts moving at 477/1024 throttle");
 }
 
 typedef struct { int count, sound, mirror; unsigned rate; } sound_sample;
@@ -997,6 +1117,7 @@ int main(int argc, char **argv)
     dos_gait_clock();
     original_gra1_travel();
     original_gra1_aim_servos();
+    original_mcc3_patrol_sweep();
     original_player_aim_servos();
     startup_deadlines();
     dos_combat_clock(archive);
@@ -1005,6 +1126,8 @@ int main(int argc, char **argv)
     dos_weapon_sound_clock();
     if (argc == 4) {
         dos_initial_ground_cache(archive);
+        dos_turret_startup(archive);
+        dos_patrol_first_drive(archive);
         dos_escort_path_phase(archive);
         dos_resting_unit_targeted(archive);
     }

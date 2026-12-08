@@ -201,7 +201,7 @@ void glr_set_particles(glr *r, const glr_particle *p, int n, float alpha);
  * global palette fades). NULL/zero clears it. Visibility uses the native
  * world's depth buffer, an adaptation of the original painter/TL draw path.
  * DOS excludes effects from the canopy's reserved foreground depth band. */
-typedef struct { float pos[3], end[3]; uint8_t color; int line; } glr_palette_particle;
+typedef struct { float pos[3], end[3]; uint8_t color, rain; int line; } glr_palette_particle;
 void glr_set_palette_particles(glr *r, const glr_palette_particle *p, int n,
                                const uint8_t palette[256][3]);
 

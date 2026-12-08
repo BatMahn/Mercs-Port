@@ -116,8 +116,67 @@ static void native_lifecycle(void)
     for (i = 0; i < 999; ++i) assert(mercs_particles_emit(&p, 3, origin, delta, 247, NULL, 0) >= 0);
     puts("PASS: disable clears, bounded output, complete pool recycle, and retained 3dfx ballistic tail offsets");
 }
+
+static float weather_depth(void *user, const float pos[3])
+{
+    (void)pos;
+    return *(const float *)user;
+}
+
+static void original_weather(void)
+{
+    /* Original seed 93 captures on OmarDell. Reproduce WTHR's common
+     * header and the state of the shared RNG after other controllers. */
+    unsigned char sand[0xb4] = {
+        [0] = 2, [4] = 0x0d, [0xa4] = 0x10, [0xa5] = 0x27,
+        [0xa8] = 0x78, [0xa9] = 0xec, [0xaa] = 0xff, [0xab] = 0xff, [0xb0] = 20
+    };
+    const unsigned char rain[0xb4] = {[0] = 1};
+    const int32_t mcc3_eye[] = {-3400, 5596, 13050}, wol1_eye[] = {16843, 875, -15276};
+    float sand_depth = 187828.0f;
+    for (int i = 0; i < 32; ++i) sand[8 + i * 4] = (unsigned char)(208 + i / 2);
+    mercs_particles_init(&p, MERCS_PARTICLES_DOS, 93);
+    mercs_weather_load(&p.weather, sand, sizeof sand);
+    p.random_index = 9;
+    mercs_particles_step(&p, 247);
+    mercs_particles_emit_weather(&p, mcc3_eye, 200000, 247);
+    assert(p.count == 243 && p.weather.cells[0].active == 27 && p.random_index == 52);
+    const mercs_particle_emitter *first = &p.emitter[p.active[0]];
+    vec(first->pos, (const int[]){-17488, 10000, -954});
+    vec(first->drift, (const int[]){35, 0, -29});
+    vec(first->offset[0], (const int[]){1254, -651, 1245});
+    assert(mercs_particles_collect_weather(&p, weather_depth, &sand_depth, 200000, vertices, 1) == 1);
+    assert(vertices[0].line && !vertices[0].rain && vertices[0].color == 223);
+    assert(vertices[0].pos[0] == -16234 && vertices[0].end[0] == -16226);
+    assert(vertices[0].pos[2] == 291 && vertices[0].end[2] == 283);
+    p.random_index = 57;   /* five reactor deadlines precede the weather update */
+    mercs_particles_step(&p, 306);
+    mercs_particles_emit_weather(&p, mcc3_eye, 200000, 59);
+    assert(p.count == 297 && p.weather.cells[0].active == 33 && p.random_index == 112);
+    vec(first->pos, (const int[]){-14235, 8377, 2278});
+
+    mercs_particles_init(&p, MERCS_PARTICLES_DOS, 93);
+    mercs_weather_load(&p.weather, rain, sizeof rain);
+    p.random_index = 5;
+    mercs_particles_step(&p, 240);
+    mercs_particles_emit_weather(&p, wol1_eye, 80000, 240);
+    assert(p.count == 162 && p.weather.cells[0].active == 18 && p.random_index == 6);
+    first = &p.emitter[p.active[0]];
+    vec(first->pos, (const int[]){5094, 10000, -33200});
+    vec(first->offset[0], (const int[]){-2, -1275, 1});
+    assert(mercs_particles_collect_weather(&p, NULL, NULL, 80000, vertices, 2) == 2);
+    assert(vertices[0].line && vertices[0].rain && vertices[1].rain);
+    assert(vertices[0].pos[1] == 8725 && vertices[0].end[1] == 8100);
+    p.random_index = 7;   /* one reactor deadline precedes the weather update */
+    mercs_particles_step(&p, 280);
+    mercs_particles_emit_weather(&p, wol1_eye, 80000, 40);
+    assert(p.count == 189 && p.weather.cells[0].active == 21 && p.random_index == 21);
+    vec(first->pos, (const int[]){5094, 7802, -33200});
+    puts("PASS: original MCC3 sand and WOL1 rain emission, RNG, movement and streak geometry");
+}
+
 int main(void)
 {
-    cases(); gates(); native_lifecycle();
+    cases(); gates(); native_lifecycle(); original_weather();
     return 0;
 }

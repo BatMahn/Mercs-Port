@@ -771,8 +771,22 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
                     (v->enemy_is_player || ai_rand(m, 3) == 0) && r == 0) m->wants_fire = 1;
             }
         } else {
-            m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;
             m->pitch_demand = 0;
+            if (!ai_dos_int) {
+                m->twist_demand = (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) ? m->torso : 0;
+            } else if (v->unit_class == 1 && (m->state == AI_FOLLOW || m->state == AI_GODIRECT)) {
+                /* DOS 0x2e3f8 reads the previous throttle and advances once
+                 * from the current clock. The first sweep turns left. */
+                const int32_t deadline = v->now_tick + (m->throttle != 0 ? 32 : 64);
+                if (m->dos_sweep_at > deadline) m->dos_sweep_at = deadline;
+                if (v->now_tick >= m->dos_sweep_at) {
+                    m->twist_demand -= 5.0f * (float)m->sweep_dir;
+                    if (fabsf(m->twist_demand) > 45.0f) m->sweep_dir = -m->sweep_dir;
+                    m->dos_sweep_at = deadline;
+                }
+            } else {
+                m->twist_demand = 0;
+            }
         }
         if (!moving) { m->throttle = 0; m->turn = 0; m->reverse = 0; return; }
         /* steering 0x10013600 */
@@ -826,7 +840,8 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
         if (m->state == AI_ATTACK && (m->man == 0 || m->man == 1) && thr <= 0 && fabsf(err) > 5.0f) thr = 102.0f / 1024.0f;
         if (m->state == AI_FLEE) thr = 1.0f;
         m->throttle = thr;
-        /* patrol / scouting torso sweep (0x10014ff0) */
+        if (ai_dos_int) return;
+        /* Windows patrol / scouting torso sweep (0x10014ff0) */
         if (m->state >= AI_FOLLOW && m->state <= AI_GODIRECT) {
             m->sweep_ticks += ticks;
             while (m->sweep_ticks >= (thr > 0 ? 32.0f : 64.0f)) {

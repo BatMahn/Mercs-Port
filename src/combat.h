@@ -215,6 +215,7 @@ typedef struct {
                                        +0x1d, state 2, c[0x30] > 0) - the walk keys hold (object +0x80 bit 0 cleared) */
     int           offline;          /* set by the sim: not in controller state 2 (starting up, powered down) - the fire
                                        routine 0x100437a0 runs only in state 2, so no trigger and no queued volley releases */
+    int           dos_turret_reset; /* DOS turret state 3: move to 0 on the next controller callback */
     /* ejection (controller state 5: EJECT 0x100174f0, automatic ejection 0x100167b0; resolved by 0x10016280) */
     int           ejected;          /* state 5 when 0x10016280 ran: 1 the pilot ejected (breathable planet - end status 2,
                                        a member of the player's group counts at career +0x36 instead of +0x34),

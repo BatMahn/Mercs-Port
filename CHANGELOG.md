@@ -1,5 +1,17 @@
 # Mercenaries development history
 
+## v1.2.46 — DOS weather and mission fixes — 2026-12-08
+
+- MCC2 starts the player at the original ground height and restores the six turret startup timers. The native
+  campaign playthrough completed the contract and saved the win. A 144-second DOS replay matches all 398 random
+  draws in order, with 254 on the same tick.
+- Restored DOS sandstorms and rain in eight retail missions, including MCC3 and WOL1. The weather uses the shared
+  combat random stream. Rain streaks approximate the original palette effect with additive RGB.
+- DOS AI mechs and aircraft keep their steering and aim inputs through reactor startup. Mech torso sweeps on
+  follow and direct-travel orders use the original direction and timing.
+- All 78 retail mission openings passed smoke tests. All seven BET4 replays still match the original
+  rescue-helicopter loss tick.
+
 ## v1.2.45 — DOS combat timing and campaign fixes — 2026-12-03
 
 - DOS AI mechs use the previous throttle reading to calculate speed and apply the original integer rules for

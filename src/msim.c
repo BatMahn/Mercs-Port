@@ -614,6 +614,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
     prj_record rec;
     int i, k;
     const char *pl_rec;
+    mercs_weather weather = {0};
     const char *ai_seed = getenv("MERCS_AI_SEED");   /* TEST ONLY */
     memset(s, 0, sizeof *s);
     {
@@ -643,6 +644,8 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
                         s->sound_range_m = (int16_t)(ch->data[4] | ch->data[5] << 8);
                     if (msim_dos_int && s->dos_particle_far <= 0 && !strcmp(ch->tag, "VIEW") && ch->size >= 8)
                         s->dos_particle_far = (int32_t)(ch->data[4] | ch->data[5] << 8 | ch->data[6] << 16 | (uint32_t)ch->data[7] << 24);
+                    if (msim_dos_int && !strcmp(ch->tag, "WTHR"))
+                        mercs_weather_load(&weather, ch->data, ch->size);
                     /* DOS BTHG handler at 0x6222f binds each projectile
                      * object to the next slot. Retail uses MW2_SHT1. */
                     if (msim_dos_int && !strcmp(ch->tag, "BTHG") && ch->size >= 4 && s->dos_shot_kind_count < 255)
@@ -713,6 +716,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
             s->units[i].damage_rng = s;
         }
         s->units[i].unit_class = actors[i].unit_class;
+        s->units[i].dos_turret_reset = msim_dos_int && actors[i].unit_class == 3;
         unsigned behavior = actors[i].ai_gps6;
         s->units[i].hold_fire_above = msim_dos_int && (actors[i].unit_class == 1 || dos_aircraft(actors[i].unit_class)) &&
             behavior < sizeof dos_ai_fire_profile / sizeof dos_ai_fire_profile[0]
@@ -1020,6 +1024,7 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
         mercs_particles_init(s->dos_particles, MERCS_PARTICLES_DOS, s->rng);
         s->dos_particles->random_value = dos_particle_random;
         s->dos_particles->random_user = s;
+        s->dos_particles->weather = weather;
     }
     return 0;
 }
@@ -1032,10 +1037,21 @@ int msim_init(msim *s, prj_archive *a, const char *scene, world_actor *actors, i
  * clears it and runs startup again; NONPSTRT 0x104 at the mech once the player is up) */
 static unsigned rnd_ms(unsigned *x);
 static void positional_sound(msim *s, int sound, const float pos[3], int mirror);
+static int actor_controller_offline(const msim *s, int i, int32_t controller_time)
+{
+    if (s->online_at && controller_time < s->online_at[i]) return 1;
+    if (msim_dos_int && s->actors[i].unit_class == 3 && s->minds && s->ai_ok) return 0;
+    return s->powered_down && s->powered_down[i];
+}
+
 static void ai_power_down(msim *s, int i)
 {
     if (s->powered_down) s->powered_down[i] = 1;
     if (s->minds) ai_release_flank(&s->minds[i]);
+    if (msim_dos_int && s->actors[i].unit_class == 3 && s->online_at) {
+        s->units[i].dos_turret_reset = s->units[i].offline = 1;
+        s->online_at[i] = INFINITY;
+    }
 }
 /* a unit's state 0 -> 1 (0x1001ab71): an enemy (0x10019040 == 1) NONPSTRT 0x104 only once the player is up (+0x15 &
  * 0x20), any other MECTURX2 0x10c - both at the mech (Mercs0x100220ab/0x100220d5) */
@@ -1057,6 +1073,10 @@ static void ai_wake(msim *s, int i)
      * order may change its power state during another unit's callback. */
     if (msim_dos_int && s->online_at && s->minds && s->ai_ok) {
         s->online_at[i] = INFINITY;
+        if (s->actors[i].unit_class == 3) {
+            s->units[i].dos_turret_reset = 0;
+            s->units[i].offline = 1;
+        }
         return;
     }
     if (s->online_at) s->online_at[i] = startup_online_at(s, startup_delay(s));
@@ -1755,7 +1775,7 @@ static void dos_ai_mech_drive(ai_mind *m, float top, int reverse, int enabled, i
 
 /* DOS 0x31248–0x3129f moves each world axis using the velocity at
  * the start of the frame plus half its change, in 16.16 cm/tick.
- * Keep fractional cm here for the port's endpoint and contact rounding. */
+ * Keep fractional cm for the port's endpoint and contact rounding. */
 static float dos_ai_travel(float start, float end, int ticks)
 {
     const float fixed_scale = 65536.0f / 182.0f;
@@ -2939,10 +2959,10 @@ static void actor_motion_step(msim *s, int i, int32_t dt_ms, float dt, const ai_
     if (fixed_unit(ac)) { m->turn = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0; m->jet_side = 0; }
     const int32_t controller_time = msim_dos_int ? s->now - dt_ms : s->now;
     const int starting = s->online_at && controller_time < s->online_at[i];
-    const int powered_down = s->powered_down && s->powered_down[i];
-    if (msim_dos_int) s->units[i].offline = starting || powered_down;
-    if (starting || (msim_dos_int && powered_down)) {
-        m->throttle = 0; m->turn = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0;
+    if (msim_dos_int) s->units[i].offline = actor_controller_offline(s, i, controller_time);
+    if (msim_dos_int ? s->units[i].offline : starting) {
+        m->throttle = 0; m->jet = 0; m->jet_forward = 0; m->jet_back = 0;
+        if (!dos_mech && !dos_air) m->turn = 0;
         if (!msim_dos_int) m->wants_fire = 0;
     }
     /* DOS 0x2813c tests moves only in controller states 2 (online)
@@ -3034,7 +3054,8 @@ static void actor_motion_step(msim *s, int i, int32_t dt_ms, float dt, const ai_
                                  drive, m->drive_slow, sdt * 182.0f);
             if (freev) m->speed = v0;
             kmh = fabsf(m->spd_servo) * 0.036f;
-            rate = m->turn / 1024.0f * 90.0f * cosf((kmh < 80.0f ? kmh : 80.0f) * 3.14159265f / 180.0f);   /* by c[0xb] x 6.516 (0x1001a180) */
+            const float turn_input = (dos_mech || dos_air) && s->units[i].offline ? 0.0f : m->turn;
+            rate = turn_input / 1024.0f * 90.0f * cosf((kmh < 80.0f ? kmh : 80.0f) * 3.14159265f / 180.0f);   /* by c[0xb] x 6.516 (0x1001a180) */
             int jets_held = m->jet && s->units[i].jets > 0 && !s->units[i].no_jump && !s->units[i].shutdown && s->units[i].jet_fuel >= 0;
             if (jets_held)
                 rate = (msim_dos_int ? firing : s->units[i].jet_fuel - sdt * 182.0f > 0) ? m->turn / 1024.0f * 90.0f * 2.0f : 0.0f;   /* the jets held (a
@@ -3042,7 +3063,7 @@ static void actor_motion_step(msim *s, int i, int32_t dt_ms, float dt, const ai_
             if (dos_mech || dos_air) {
                 int airborne = s->units[i].y - s->units[i].ground > s->centre_h[i];
                 int32_t demand = jets_held ? (int32_t)lrintf(rate * 65536.0f) :
-                    airborne || s->units[i].immobile ? 0 : dos_ai_leg_demand(m->turn, steer_speed, dos_air);
+                    airborne || s->units[i].immobile ? 0 : dos_ai_leg_demand(turn_input, steer_speed, dos_air);
                 ac->mech.heading = dos_ai_leg_step(&m->dos_leg_rate, demand, hd0, move_ticks);
             } else ac->mech.heading = wrap180(ac->mech.heading + rate * sdt);
             /* DOS applies walking thrust in the old leg direction before publishing the turn. */
@@ -3750,16 +3771,19 @@ void msim_step(msim *s, int32_t dt_ms)
             else if (enemy_who >= 0) aim_y += s->height[enemy_who] * 0.55f;
             const float aim[3] = {v.enemy_x, aim_y, v.enemy_z};
             ai_fire_input(s, i, v.has_enemy, enemy_who, v.enemy_dist, from, aim);
-            if (dos_turret) dos_actor_weapons(s, i);   /* 0x3a572 before 0x3a588 */
+            if (dos_turret && !s->units[i].offline) dos_actor_weapons(s, i);   /* 0x3a572 before 0x3a588 */
             if (dos_aircraft(ac->unit_class))
                 ac->mech.air_roll = dos_aircraft_roll(ac->mech.air_roll, m->turn);
             dos_footstep(s, i);
             dos_jet_controller(s, &s->units[i], m->jet, &ac->mech);
             combat_tick_heat(&s->units[i], dt, (float)s->fx_delta_ticks);
             if (s->units[i].offline || s->units[i].shutdown) {
-                /* DOS 0x32a92 clears inputs at the end of every powered-down
-                 * callback, including the one that completes startup. */
-                m->throttle = m->turn = m->twist_demand = m->pitch_demand = 0;
+                /* DOS 0x32a92 clears throttle on the powered-down callback.
+                 * Mech and aircraft steering survive for the next AI pass at 0x2c308,
+                 * and the aim servos keep their inputs until physics resumes. */
+                m->throttle = 0;
+                if (ac->unit_class != 1 && !dos_aircraft(ac->unit_class))
+                    m->turn = m->twist_demand = m->pitch_demand = 0;
                 m->jet = m->jet_forward = m->jet_back = m->jet_side = m->wants_fire = 0;
                 s->units[i].ai_trigger = 0;
             }
@@ -3780,9 +3804,13 @@ void msim_step(msim *s, int32_t dt_ms)
         if (in_star && s->mate_target && (m->state == AI_TARGET || m->state == AI_ATTACK))
             s->mate_target[i] = s->cmd && s->cmd[i] == MSIM_CMD_ATTACK ? s->cmd_target[i] : enemy_who;
         m->post_cond = 0;
-        /* DOS sets an AI mech's first deadline in its power-on callback
-         * after its initial order. A REST or shutdown unit never rolls one. */
-        if (s->online_at && s->online_at[i] == INFINITY && !(s->powered_down && s->powered_down[i])) {
+        /* DOS turrets advance state 3 -> 0 on one callback and roll the
+         * deadline on the next, even under a shutdown order (0x3a716,
+         * 0x3a6c9). The AI state and the turret's controller are separate. */
+        if (dos_turret && s->units[i].dos_turret_reset) {
+            s->units[i].dos_turret_reset = 0;
+        } else if (s->online_at && s->online_at[i] == INFINITY &&
+                   (dos_turret || !(s->powered_down && s->powered_down[i]))) {
             s->online_at[i] = startup_online_at(s, startup_delay(s));
             unit_startup_sound(s, i);
         }
@@ -3807,7 +3835,15 @@ void msim_step(msim *s, int32_t dt_ms)
         ammo_booms(s);
         unit_messages(s);
         debris_step(s, (float)s->fx_delta_ticks);   /* DOS 0x1c6d4, after unit controllers */
-        if (s->dos_particles && s->fx_delta_ticks > 0) mercs_particles_step(s->dos_particles, now_tick);   /* 0x1c6d9 */
+        if (s->dos_particles && s->fx_delta_ticks > 0) {
+            mercs_particles_step(s->dos_particles, now_tick);   /* 0x1c6d9 */
+            if (s->dos_particles->weather.kind) {
+                float fallback[3];
+                const float *camera = dos_view_origin(s, fallback);
+                const int32_t eye[3] = {(int32_t)camera[0], (int32_t)camera[1], (int32_t)camera[2]};
+                mercs_particles_emit_weather(s->dos_particles, eye, s->dos_particle_far, s->fx_delta_ticks);   /* 0x1c6de */
+            }
+        }
         /* BET4's moving box retains its previous position for projectiles,
          * the SAM controllers and falling debris. MTBL sees the new position. */
         if (s->paths && s->world) paths_step(s);
@@ -5181,7 +5217,7 @@ static void combat_step(msim *s, float dt)
             s->online_at[i] = startup_online_at(s, startup_delay(s));
             unit_startup_sound(s, i);
         }
-        s->units[i].offline = (s->online_at && controller_time < s->online_at[i]) || (s->powered_down && s->powered_down[i]);
+        s->units[i].offline = actor_controller_offline(s, i, controller_time);
     }
     if (msim_dos_int) {
         /* DOS 0x3210a checks the trigger before recycling slots and
@@ -7012,8 +7048,14 @@ static void settle_spawn_ground(msim *s)
 {
     float floor;
     int i;
+    /* The DOS player can start below a high terrain face and move out
+     * on the implicit ground plane, as in MCC2's insertion. Only settle
+     * onto a face the original ground query can see from the spawn. */
     if (spawn_ground_class(s->player_unit_class) &&
-        spawn_terrain_floor(s, s->player[0], s->player[2], s->player_unit.y, s->player_centre_h, &floor) && s->player_unit.y < floor) {
+        spawn_terrain_floor(s, s->player[0], s->player[2], s->player_unit.y, s->player_centre_h, &floor) &&
+        s->player_unit.y < floor &&
+        (!msim_dos_int || fabsf(msim_ground(s, s->player[0], s->player[2],
+                                          s->player_unit.y + s->player_centre_h) - floor) <= 1.0f)) {
         s->player_unit.y = s->player_unit.ground = floor;
         s->player_unit.vy = 0;
     }
