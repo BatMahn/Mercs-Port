@@ -277,7 +277,7 @@ int mercs_particles_collect_weather(const mercs_particles *p,
         for (int point = 0; point < (rain ? 2 : 1) && count < capacity; ++point) {
             mercs_particle_primitive *v = &out[count];
             v->line = 1;
-            v->rain = (uint8_t)rain;
+            v->rain = rain ? (uint8_t)(point + 1) : 0;
             for (int axis = 0; axis < 3; ++axis) {
                 const int32_t start = add32(e->pos[axis], e->offset[point][axis]);
                 const int32_t length = asr(rain ? e->velocity[axis] : e->drift[axis], rain ? 4 : 2);

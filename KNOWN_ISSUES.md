@@ -28,9 +28,6 @@ What is still open in the Mercenaries port, in plain language.
     - LUT1's tower facade brightens when nearby explosions overlap. With the eleven explosion lights from the
       DOS trace applied to the native scene, all 3,168 tested facade pixels match. The explosions' timing can
       differ between runs. The light that appears in an earlier OUT4 capture still needs a matched trace.
-  - **Office tower window bands** (issue [#22](https://github.com/BatMahn/Mercs-Port/issues/22)). The renderer now
-    measures the authored window corners against the wall instead of treating the two planes as parallel. The
-    DOS Vulkan regression passes on all four walls at 90–650 m. Confirmation on the reporter's setup is pending.
   - **REC1/REC2's external view.** The settled REC1 camera matches DOS at (-7150, 9064, -52300) cm. The DOS trace
     and the port draw the same nearby S_1CRIER roof faces. DOS applies FOG.TBL at lighting level 15 and the port had
     skipped that lookup. Restoring it drops mean RGB error in the playfield from 38.72 to 10.98 at 640 × 480.
@@ -88,7 +85,7 @@ What is still open in the Mercenaries port, in plain language.
     whereas the port crossed that stretch at walking speed. A follow-up DOS trace records two downhill impacts.
     Replaying the six traced movement segments in the port gives the same two hits on TL1GRAVA and the same four
     clear moves. DOS AI mechs now use the mean frame velocity for horizontal travel and begin falling on the frame
-    after stepping onto lower terrain. Endpoint rounding still follows the native collision path. A later GRA1 trace
+    after stepping onto lower terrain. The fixed-point contact update matches 120 GRA1 reference moves. A later GRA1 trace
     also verified the Crab's heat cutoff of 48 and the direct-aim pitch gate. DOS mech AI now uses the authored heat
     cutoff and checks pitch before selecting a weapon on the direct-aim path. Direct aim uses the body's center and
     the original discrete torso and pitch inputs. DOS aim servos now use the previous frame's demand and integer
@@ -101,6 +98,9 @@ What is still open in the Mercenaries port, in plain language.
     skips the first slot and 0 selects the next, which the native selector reproduces. The DOS profile now uses the
     original shared 127-entry random table for target selection, weapon launches, damage, and the traced sound events.
     Unmatched effect and combat events can still change the order of draws and the timing of later shots.
+  - **GRA4's opening target assignment.** The DOS AI can read beyond its equipment-rating table into live memory.
+    In the recorded GRA4 opening, that changes which unit first engages the player. The port bounds the rating lookup,
+    so the first shooter and timing can differ.
   - **SPA3's opening combat.** With the same player loadout, seed and recorded DOS frame clock, the Commando's opening
     three-weapon volley begins at tick 1838 in both engines. Its first laser has the same integer launch position and
     velocity and strikes at tick 1882. The location damage and later missile impacts still vary across the replays.

@@ -1,5 +1,34 @@
 # Mercenaries development history
 
+## v1.2.47 — DOS movement, rain and cockpit displays — 2026-12-10
+
+- DOS rain samples the scene at each streak’s starting pixel and uses the next shade in its palette ramp.
+  Streaks follow the original integer pixel walk and preserve the palette index when later emitters cross them.
+  When the background contains duplicate RGB colors, the renderer estimates the starting index.
+- The BIG1 gunship matches six original takeoff frames, including its two-key drive timing. DOS units respond
+  to active attackers and restore their interrupted orders after the attacker is destroyed.
+- The DOS player uses the original keyboard turn ramp, leg servo and ground drive. Matched GRA1 and BET1
+  input replays reproduce 110 sampled turn headings and finish within 6 cm of the reference. Torso pan,
+  pitch and incremental throttle use the original per-frame key ramps. Pitch and throttle match 84
+  samples, including the original throttle's below-idle and over-full settings. Feet to Torso follows
+  the leg servo and preserves the view direction during alignment, matching 37 controller frames in BET1.
+- DOS free fall follows the original whole-tick calculation and samples terrain at the end of the move.
+  Jump-jet lift, damping, thrust loss and directional motion use DOS fixed-point arithmetic.
+  The player’s directional thrust and fall go through one move and collision test. Long-frame
+  jet velocities retain the original 32-bit behavior. DOS applies a landing once at the accepted
+  height and plays its sound before the damage calculation.
+- DOS units resolve scenery contact once per callback. Ground queries, building boxes and bounding spheres
+  use the original integer calculations. All 120 controlled GRA1 terrain moves match the original contact
+  results, positions and rebound velocities. The falling tank matches six original heights and landing timing.
+  DOS selects overlapping units in the original order, honors reciprocal contacts and retries the projected
+  move against both units and scenery. Unit damage uses the attempted velocity, with the DOS hit-location boundaries
+  and head-impact multiplier. Scenery spheres use the original endpoint projection and rebound, and impacts
+  apply whole-point damage to destructible scenery. Supported mechs adjust their drive speed using the planet’s
+  original slope threshold.
+- SOL1, SOL2 and SPA1–SPA3 respect the original planet flag that disables the tiled ground layer.
+- A damaged DOS target viewer can show static with an empty selection. Configurable cockpit displays roll static
+  in their original order using the mission’s random table.
+
 ## v1.2.46 — DOS weather and mission fixes — 2026-12-08
 
 - MCC2 starts the player at the original ground height and restores the six turret startup timers. The native

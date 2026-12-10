@@ -7,7 +7,7 @@ folder").
 
 The program is `mercs`.
 
-## Status (2026-12-02, v1.2.43)
+## Status (2026-12-10, v1.2.47)
 A development release. The single-player game runs from the original menus through missions and back:
 
 - **Shell:** the original menus and career, from the arrival sequence and pilot registration to the Office, contracts
@@ -32,8 +32,8 @@ optional Salvage Yard (dynamic salvage) and its damaged-item repairs.
 **Not yet done or not yet checked:**
 
 - The full career has not been played from start to finish.
-- The port has not yet been compared side by side with the original running in DOSBox the way its sister ports have;
-  expect differences in AI, combat and the DOS look until it is.
+- DOSBox comparisons cover the fixed mission openings and selected gameplay sequences. AI routes, combat timing
+  and some rendering details still differ.
 - Windows has been run only under Wine (Vulkan), not yet on Windows hardware. macOS (Metal) builds and plays; Linux (Vulkan) runs the tests.
 - MercNet multiplayer is not implemented.
 

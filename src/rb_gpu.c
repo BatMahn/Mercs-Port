@@ -144,10 +144,10 @@ static struct {
     int uvalid[2];
 } S;
 
-static const int PROG_VS[RB_PROG_COUNT + 1] = {RB_SH_WORLD_VS, RB_SH_WORLD_DOS_VS, RB_SH_HUD_VS, RB_SH_PALETTE_PARTICLE_VS, RB_SH_CLEAR_VS};
-static const int PROG_FS[RB_PROG_COUNT + 1] = {RB_SH_WORLD_FS, RB_SH_WORLD_DOS_FS, RB_SH_HUD_FS, RB_SH_PALETTE_PARTICLE_FS, RB_SH_CLEAR_FS};
-static const int PROG_NV[RB_PROG_COUNT + 1] = {0, 0, 1, 1, 0};
-static const uint32_t PROG_STRIDE[RB_PROG_COUNT + 1][MAXV] = {{0, 0, 0}, {0, 0, 0}, {16, 0, 0}, {28, 0, 0}, {0, 0, 0}};
+static const int PROG_VS[RB_PROG_COUNT + 1] = {RB_SH_WORLD_VS, RB_SH_WORLD_DOS_VS, RB_SH_HUD_VS, RB_SH_PALETTE_PARTICLE_VS, RB_SH_RAIN_VS, RB_SH_CLEAR_VS};
+static const int PROG_FS[RB_PROG_COUNT + 1] = {RB_SH_WORLD_FS, RB_SH_WORLD_DOS_FS, RB_SH_HUD_FS, RB_SH_PALETTE_PARTICLE_FS, RB_SH_RAIN_FS, RB_SH_CLEAR_FS};
+static const int PROG_NV[RB_PROG_COUNT + 1] = {0, 0, 1, 1, 1, 0};
+static const uint32_t PROG_STRIDE[RB_PROG_COUNT + 1][MAXV] = {{0, 0, 0}, {0, 0, 0}, {16, 0, 0}, {28, 0, 0}, {32, 0, 0}, {0, 0, 0}};
 
 /* ---- small helpers */
 static void *grow(void *p, int *cap, int need, size_t elem)
@@ -459,9 +459,10 @@ static SDL_GPUGraphicsPipeline *pipeline(int prog, int has_depth, int samples, i
     pi.fragment_shader = shader(PROG_FS[prog]);
     if (!pi.fragment_shader) return NULL;
     for (k = 0; k < PROG_NV[prog]; k++) { vbd[k].slot = (Uint32)k; vbd[k].pitch = PROG_STRIDE[prog][k]; vbd[k].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX; }
-    if (prog == RB_PROG_PARTICLE) {
+    if (prog == RB_PROG_PARTICLE || prog == RB_PROG_RAIN) {
         va[0].location = 0; va[0].buffer_slot = 0; va[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4; va[0].offset = 0;
-        va[1].location = 1; va[1].buffer_slot = 0; va[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; va[1].offset = 16;
+        va[1].location = 1; va[1].buffer_slot = 0; va[1].format = prog == RB_PROG_RAIN
+            ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4 : SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; va[1].offset = 16;
         pi.vertex_input_state.num_vertex_attributes = 2;
     } else if (prog == RB_PROG_HUD) {
         va[0].location = 0; va[0].buffer_slot = 0; va[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; va[0].offset = 0;
@@ -823,6 +824,7 @@ static rtex *cur_target(void)
 }
 void rb_target(rb_tex t) { S.target = t ? t : g_win_tex; }
 rb_tex rb_current_target(void) { return S.target; }
+int rb_target_width(void) { return cur_target()->w; }
 int rb_target_height(void) { return cur_target()->h; }
 
 static void record_target(void)

@@ -412,7 +412,8 @@ static void dos_player_jet_cadence(void)
     s->player_jet_input = 1;
     msim_step(s, 25);
     equal(s->fx_delta_ticks, 4, "third callback spans four ticks");
-    equal(s->player_unit.y > 0, 1, "last fuel gives upward thrust in physics");
+    equal(s->player_unit.vy > 0, 1, "last fuel gives upward thrust in physics");
+    equal(s->player_unit.y == 0, 1, "sub-centimetre lift is truncated in DOS");
     equal(s->player_unit.jet_fuel, 0, "last fuel burns in the controller");
     equal(s->player_unit.jet_on, 0, "effects stop when fuel runs out");
     msim_dos_int = old_dos;

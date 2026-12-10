@@ -39,11 +39,13 @@ SHADERS = [
     ('hud_fs', 'hud.frag', 'frag', {}),
     ('palette_particle_vs', 'palette_particle.vert', 'vert', {}),
     ('palette_particle_fs', 'palette_particle.frag', 'frag', {}),
+    ('rain_vs', 'rain.vert', 'vert', {}),
+    ('rain_fs', 'rain.frag', 'frag', {}),
     ('clear_vs', 'clear.vert', 'vert', {}),
     ('clear_fs', 'clear.frag', 'frag', {}),
 ]
 # the uniform blocks written as C structs (block name -> C struct name)
-BLOCKS = {'WorldFrame': 'rb_world_frame', 'WorldDraw': 'rb_world_draw', 'HudDraw': 'rb_hud_draw', 'ClearDraw': 'rb_clear_draw'}
+BLOCKS = {'WorldFrame': 'rb_world_frame', 'WorldDraw': 'rb_world_draw', 'HudDraw': 'rb_hud_draw', 'RainDraw': 'rb_rain_draw', 'ClearDraw': 'rb_clear_draw'}
 
 
 def tool(args, name, env_lib=False):

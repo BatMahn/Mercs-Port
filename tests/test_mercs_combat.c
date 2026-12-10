@@ -247,13 +247,42 @@ static void check_dos_jet_fuel(void)
         assert(u.heat == (cases[i].firing ? 9.0f / 512.0f * cases[i].ticks : 0));
     }
     combat_unit u = {.jets = 3, .jet_fuel = 2, .jet_ddy = 0.1f, .human = 1};
-    unsigned rng = 1;
     float dt = 4.0f / COMBAT_TICKS_PER_S;
-    float dy = combat_jets_dy(&u, 1, dt);
-    assert(dy > 0 && combat_jets_dos_motion(&u, 1, dt, &rng, 0));
+    float vy;
+    float dy = combat_jets_dos_dy(&u, 1, 4, &vy);
+    assert(dy == combat_jets_dy(&u, 1, dt));
+    assert(dy == 0 && vy > 0 && !combat_jets_dos_finish(&u, 1, u.y + dy, vy, 0));
     assert(u.y == dy && u.jet_fuel == 2 && u.heat == 0);
     combat_jets_dos_fuel(&u, 1, 4);
     assert(!u.jet_on && u.jet_fuel == 0 && u.heat == 0);
+    /* DOS 0x317a0 marks contact at equality and lands one callback later. */
+    combat_unit fall = {.ground = 100, .y = 107, .vy = -6};
+    dy = combat_jets_dos_dy(&fall, 0, 1, &vy);
+    assert(fall.y + dy == fall.ground);
+    assert(!combat_jets_dos_finish(&fall, 0, fall.y + dy, vy, 0));
+    assert(fall.dos_grounded && fall.vy == vy && fall.landed_vy == 0);
+    dy = combat_jets_dos_dy(&fall, 0, 1, &vy);
+    assert(!combat_jets_dos_finish(&fall, 0, fall.y + dy, vy, 0));
+    assert(fall.y == fall.ground && fall.vy == 0 && fall.landed_vy == vy);
+    /* Mercs DOS 0x30fa1..0x312a1 with OmarDell's gravity and damping. */
+    static const int samples[][6] = {
+        /* start Q16, ticks, thrust Q16, directional, delta cm, end Q16 */
+        {-930452, 77, 7211, 1, -1094, -930452},
+        {0, 1, 7211, 1, 0, 0},
+        {1, 1, 7760, 1, -1, -2133},
+        {53683, 6, 7760, 1, 4, 40879},
+        {763195, 77, 7760, 0, 935, 829184},
+    };
+    combat_set_planet(&(combat_planet){1.1f, 0, 50000.0f, 0});
+    for (size_t i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
+        combat_unit sample = {.jets = 3, .jet_fuel = 1820, .vy = samples[i][0] / 65536.0f,
+                              .jet_ddy = samples[i][2] / 65536.0f, .jet_forward = samples[i][3]};
+        assert(combat_jets_dos_dy(&sample, 1, samples[i][1], &vy) == samples[i][4]);
+        assert(lrintf(vy * 65536.0f) == samples[i][5]);
+    }
+    combat_set_planet(&(combat_planet){1.0f, 0, 100000.0f, 0});
+
+
     combat_jet_fuel_max = previous_max;
     combat_jet_refill_dos = previous_profile;
 }
@@ -442,12 +471,36 @@ static void check_dos_repeat_and_trigger(void)
     combat_set_weapon_profile(COMBAT_PROFILE_RETAIL);
 }
 
+static void check_dos_collision_damage(void)
+{
+    /* DOS 0x28cd8 with a 35-ton mover and 55-ton collider. */
+    const struct { int32_t speed, normal_y, bearing, amount; int loc, second; } cases[] = {
+        {200000, 0, 0, 0, 0, 0},
+        {445250, -60000, 0, 233130, 1, 0},
+        {445250, 0, 45 * 65536, 37089, 5, 0},
+        {445250, 0, 0, 37089, 4, 0},
+        {445250, 0xb506, 0, 18544, 7, 8},
+    };
+    unsigned rng = 1;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        combat_unit u = {.tons = 35};
+        for (int loc = 0; loc < MEK_LOC_COUNT; loc++) u.armor[loc] = 10.0f;
+        const int32_t amount = combat_dos_impact_amount(cases[i].speed);
+        combat_dos_collision_damage(&u, amount, cases[i].normal_y, cases[i].bearing, 55, &rng);
+        for (int loc = 1; loc <= MEK_LOC_COUNT; loc++) {
+            const float damage = loc == cases[i].loc || loc == cases[i].second ? (float)cases[i].amount / 65536.0f : 0.0f;
+            assert(u.armor[loc - 1] == 10.0f - damage);
+        }
+    }
+}
+
 int main(void)
 {
     size_t i;
     for(i=0;i<sizeof mercs_heat_cases/sizeof mercs_heat_cases[0];i++) check_heat(&mercs_heat_cases[i]);
     check_weapon_slots(0); check_weapon_slots(1); check_torso_spread();
     check_dos_display_criticals();
+    check_dos_collision_damage();
     check_dos_last_round();
     for(i=0;i<sizeof original_locations/sizeof original_locations[0];i++) check_location(&original_locations[i]);
     check_location_survival_items();

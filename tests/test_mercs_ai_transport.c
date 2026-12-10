@@ -204,11 +204,31 @@ static void original_tra1_leg_turn(void)
     assert(dos_ai_leg_demand(-819.2f, 800000.0f * 182.0f / 65536.0f, 1) == -1638716);
     assert(dos_ai_leg_demand(32.3f, 800000.0f * 182.0f / 65536.0f, 1) == 64607);
     for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
-        yaw = dos_ai_leg_step(&rate, frames[i].demand, yaw, frames[i].ticks);
+        yaw = msim_dos_leg_step(&rate, frames[i].demand, yaw, frames[i].ticks);
         assert(rate == frames[i].rate);
         assert(lrintf(yaw * 65536.0f) == frames[i].yaw);
     }
     puts("PASS: six consecutive DOS TRA1 Catapult turn rates and headings");
+}
+
+static void original_player_ground_control(void)
+{
+    /* GRA1 and BET1 player input at DOS 0x3273a. The controller
+     * truncates the drive servo to whole km/h before applying cosine. */
+    const float speed_scale = 182.0f / 65536.0f;
+    assert(msim_dos_player_turn_demand(1.0f, 389128 * speed_scale, 0, 1) == 4647869);
+    assert(msim_dos_player_turn_demand(-20447232.0f / 67108864.0f, 389129 * speed_scale, 0, 1) == -1416148);
+    assert(msim_dos_player_turn_demand(46399488.0f / 67108864.0f, 428752 * speed_scale, 0, 1) == 3030590);
+    assert(msim_dos_player_turn_demand(1.0f, 0.0f, 0, 1) == 90 * 65536);
+    assert(msim_dos_player_turn_demand(1.0f, 0.0f, 1, 1) == 180 * 65536);
+    assert(msim_dos_player_turn_demand(1.0f, 0.0f, 0, 0) == 0);
+
+    /* The GRA1 move at tick 2919 still uses the heading from 2864. */
+    int32_t velocity[2] = {0, 389184}, move[2];
+    msim_dos_ground_motion(2426085, 389129, 55, velocity, move);
+    assert(move[0] == 98 && move[1] == 293);
+    assert(velocity[0] == 234245 && velocity[1] == 310699);
+    puts("PASS: original GRA1 and BET1 player turn demands and GRA1 ground move");
 }
 
 static void original_mcc1_drive(void)
@@ -786,6 +806,61 @@ static void dos_patrol_first_drive(prj_archive *archive)
     puts("PASS: MCC2 DOS patrol retains its turn input and starts moving at 477/1024 throttle");
 }
 
+static void dos_gunship_first_drive(prj_archive *archive)
+{
+    /* BIG1 seed 94, original gunship at (11100, 10758, 51000). These
+     * frames straddle the first short ANIM key and the drive slowdown. */
+    static const struct { int tick, x, y, z, heading, speed; } frames[] = {
+        {6108, 11100, 10458, 51000, 0, 0},
+        {6130, 11100, 10158, 51020, 0, 244855},
+        {6153, 11100, 9858, 51090, -464039, 432820},
+        {6176, 11094, 9558, 51205, -1101926, 473996},
+        {6199, 11072, 9258, 51347, -1814544, 509762},
+        {6222, 11026, 8958, 51503, -2550146, 538487}
+    };
+    const int old_dos = msim_dos_int;
+    const int old_jet_clock = combat_jet_refill_dos;
+    world_actor *actors = NULL;
+    mech3d world = {0};
+    msim *sim = calloc(1, sizeof *sim);
+    int count;
+    msim_dos_int = combat_jet_refill_dos = 1;
+    assert(sim && world3d_actors(archive, "BIG1SCN1", &actors, &count) == 0);
+    const int ship = 4;
+    assert(count > ship && !strcmp(actors[ship].group, "BIG1ENS5") && actors[ship].anim.track_count == 1);
+    assert(msim_init(sim, archive, "BIG1SCN1", actors, count) == 0);
+    assert(world3d_mission(archive, "BIG1SCN1", 1, &world) > 0);
+    msim_set_world(sim, &world);
+    sim->now = (6085 * 1000 + 181) / 182;
+    sim->online_at[ship] = 0;
+    sim->powered_down[ship] = 0;
+    sim->units[ship].y = sim->units[ship].ground = 758;
+    sim->units[ship].dos_grounded = 1;
+    sim->minds[ship].throttle = 477.0f / 1024.0f;
+    sim->minds[ship].turn = -819.2f;
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; ++i) {
+        const int32_t next = (frames[i].tick * 1000 + 181) / 182;
+        const int32_t dt_ms = next - sim->now;
+        sim->fx_delta_ticks = msim_fx_ticks_for_step(sim, dt_ms);
+        sim->now = next;
+        const float dt = dt_ms / 1000.0f;
+        actor_motion_step(sim, ship, dt_ms, dt, NULL);
+        pose_actors(sim, dt);
+        assert(actors[ship].mech.origin[0] == frames[i].x && actors[ship].mech.origin[2] == frames[i].z);
+        assert(sim->units[ship].y + sim->centre_h[ship] == frames[i].y);
+        assert(lrintf(actors[ship].mech.heading * 65536.0f) == frames[i].heading);
+        assert(lrintf(sim->minds[ship].spd_servo * (65536.0f / 182.0f)) == frames[i].speed);
+    }
+    assert(sim->minds[ship].drive_slow);
+    msim_free(sim);
+    free(sim);
+    world3d_free_actors(actors, count);
+    mech3d_free(&world);
+    msim_dos_int = old_dos;
+    combat_jet_refill_dos = old_jet_clock;
+    puts("PASS: BIG1 gunship matches six DOS takeoff frames, including the two-key drive timing");
+}
+
 typedef struct { int count, sound, mirror; unsigned rate; } sound_sample;
 
 static void record_rate_sound(void *user, int sound, const float pos[3], unsigned rate, int mirror)
@@ -938,6 +1013,100 @@ static void dos_initial_ground_cache(prj_archive *archive)
     puts("PASS: SOL1 original first frame lands all four units before reactor startup");
 }
 
+static void dos_airborne_ground_sample(prj_archive *archive)
+{
+    /* GRA1's western tank descends past the hillside at tick 687.
+     * DOS 0x3171c sees the terrain from its new height, then the tank
+     * reaches the ground and plays its landing sound on tick 756. */
+    static const int ticks[] = {399, 482, 547, 615, 687, 756};
+    static const int height[] = {5718, 4527, 3438, 2151, 624, 310};
+    const int old_dos = msim_dos_int, old_ai = ai_dos_int, old_jets = combat_jet_refill_dos;
+    world_actor *actors = NULL;
+    mech3d world = {0};
+    msim *sim = calloc(1, sizeof *sim);
+    int count, tank = -1;
+
+    msim_dos_int = ai_dos_int = combat_jet_refill_dos = 1;
+    assert(sim && world3d_actors(archive, "GRA1SCN1", &actors, &count) == 0);
+    assert(msim_init(sim, archive, "GRA1SCN1", actors, count) == 0 &&
+           world3d_mission(archive, "GRA1SCN1", 1, &world) > 0);
+    msim_set_world(sim, &world);
+    assert(msim_ground(sim, -46388, -26935, 2205) == 1701);
+    assert(msim_ground(sim, 92208, -18041, 2905) == 2273);
+    assert(msim_ground(sim, 78591, -7292, 2838) == 2223);
+    assert(msim_ground(sim, 76788, -11113, 1450) == 301);
+    {
+        /* Original 0x31338: the hillside clips the Assassin's segment.
+         * The clipped direction controls the response, including its y component. */
+        const float x0 = 78673, y0 = 2815 - 522, z0 = -7149, height = 522, radius = 510;
+        float x = x0 + 173, z = z0 + 173, dy = 0.0f;
+        float speed = 177152.0f * 182.0f / 65536.0f, across = speed, vy = 0.0f;
+        assert(!msim_can_move(sim, x0, z0, x, z, y0, dy, height, radius));
+        msim_world_impact3(sim, -2, x0, z0, &x, &z, y0, &dy, height, radius, 0.0f, &speed, &across, &vy);
+        assert(x == 78405 && y0 + height + dy == 2892 && z == -7370);
+        assert(lrintf(across * 65536.0f / 182.0f) == 44526);
+        assert(lrintf(vy * 65536.0f) == -39115);
+        assert(lrintf(speed * 65536.0f / 182.0f) == 21102);
+        /* An armed unit in the hillside rebound's path refuses the retry.
+         * The same unit is outside the original endpoint's combined radius. */
+        const int unit = 0;
+        const int32_t old_x = actors[unit].mech.origin[0], old_z = actors[unit].mech.origin[2];
+        const float old_y = sim->units[unit].y, old_radius = sim->radius[unit], old_player_radius = sim->player_radius;
+        const int old_armed = sim->armed[unit];
+        const float old_attempt_z = sim->units[unit].dos_attempted[2];
+        actors[unit].mech.origin[0] = 78406;
+        actors[unit].mech.origin[2] = -7370;
+        sim->units[unit].y = 2892 - sim->centre_h[unit];
+        sim->radius[unit] = 30;
+        sim->armed[unit] = 1;
+        sim->units[unit].dos_attempted[2] = 3.0f;
+        x = x0 + 173; z = z0 + 173; dy = vy = 0.0f;
+        speed = across = 177152.0f * 182.0f / 65536.0f;
+        const float start[3] = {x0, y0 + height, z0}, end[3] = {x, y0 + height, z};
+        float normal[3], center[3], old_velocity[3], combined;
+        sim->player_radius = radius;
+        assert(msim_unit_contact(sim, -1, start, end, normal, center, &combined, old_velocity) == -2);
+        assert(msim_world_impact3(sim, -1, x0, z0, &x, &z, y0, &dy, height, radius, 0.0f, &speed, &across, &vy) & 1);
+        assert(x == x0 && z == z0 && dy == 0 && sim->player_contact == unit + 2);
+        assert(lrintf(across * 65536.0f / 182.0f) == 2 * 44526);
+        assert(lrintf(vy * 65536.0f) == -2 * 39115);
+        assert(lrintf(speed * 65536.0f / 182.0f) == 2 * 21102);
+        assert(sim->player_unit.dos_attempted[2] == 3.0f);
+        actors[unit].mech.origin[0] = old_x;
+        actors[unit].mech.origin[2] = old_z;
+        sim->units[unit].y = old_y;
+        sim->radius[unit] = old_radius;
+        sim->armed[unit] = old_armed;
+        sim->units[unit].dos_attempted[2] = old_attempt_z;
+        sim->player_unit.dos_attempted[2] = 0.0f;
+        sim->player_contact = 0;
+        sim->player_radius = old_player_radius;
+    }
+
+    ai_dos_rng_seed(&sim->dos_rng, 116);
+    sim->player_vertical = 1;
+    for (int i = 0; i < count; i++)
+        if (actors[i].unit_class == 4 && actors[i].mech.origin[0] == -55500 &&
+            actors[i].mech.origin[2] == 26400) tank = i;
+    assert(tank >= 0);
+
+    for (size_t i = 0; i < sizeof ticks / sizeof ticks[0]; i++) {
+        msim_step(sim, (ticks[i] * 1000 + 181) / 182 - sim->now);
+        assert(sim->units[tank].y + sim->centre_h[tank] == height[i]);
+        if (ticks[i] == 687)
+            assert(sim->units[tank].ground == 0 && !sim->units[tank].dos_grounded);
+    }
+    assert(sim->units[tank].y == 0 && sim->units[tank].dos_grounded);
+    assert(sim->units[tank].landed_vy < -20.0f);
+
+    msim_free(sim);
+    free(sim);
+    world3d_free_actors(actors, count);
+    mech3d_free(&world);
+    msim_dos_int = old_dos; ai_dos_int = old_ai; combat_jet_refill_dos = old_jets;
+    puts("PASS: GRA1 samples ground at the falling tank's new height and lands on the original callback");
+}
+
 typedef struct {
     msim *sim;
     int helicopter, observed;
@@ -1063,41 +1232,79 @@ static void dos_resting_unit_targeted(prj_archive *archive)
     }
     assert(opponent >= 0 && atlas > opponent);
 
-    /* Isolate the original control-2 callback from AIT sightings and
-     * mission orders. The opponent has selected the Atlas but has yet to fire. */
+    /* Expose the target state without AIT sightings or mission orders. */
     memset(&sim->ai, 0, sizeof sim->ai);
+    sim->ai.progs[AIP_DEFLT].state_count = 1;
+    sim->ai.progs[AIP_DEFLT].states[0] = AI_TARGET;
     sim->logic.table_count = 0;
-    sim->minds[atlas].state = AI_REST;
+    ai_mind *defender = &sim->minds[atlas];
+    defender->progs[0] = AIP_DEFLT;
+    defender->state = AI_REST;
+    defender->lock_bits = 0;
     sim->powered_down[atlas] = 1;
     ai_mind *attacker = &sim->minds[opponent];
-    attacker->state = AI_ATTACK;
+    attacker->state = AI_TARGET;
     attacker->target = 1;
     attacker->tgt = atlas;
     attacker->man = attacker->prev_man = 0;
     attacker->dos_man_at = attacker->dos_fire_at = 10000;
     msim_step(sim, 33);
-    assert(sim->ai_who[opponent] == atlas);
-    assert(sim->powered_down[atlas] && sim->minds[atlas].state == AI_REST && sim->ai_focus[atlas] == -2);
+    assert(attacker->tgt == atlas);
+    assert(sim->powered_down[atlas] && defender->state == AI_REST && sim->ai_focus[atlas] == -2);
 
+    attacker->state = AI_ATTACK;
     sim->powered_down[opponent] = 0;
     sim->online_at[opponent] = 0;
     actors[opponent].mech.origin[0] = actors[atlas].mech.origin[0] + 20000;
     actors[opponent].mech.origin[2] = actors[atlas].mech.origin[2];
+    defender->state = AI_GODIRECT;
+    defender->node_tgt = 0x10001;
+    defender->lock_bits = 1;
+    msim_step(sim, 33);
+    assert(defender->state == AI_GODIRECT && !defender->counter);
+
+    defender->lock_bits = 0;
     attacker->man = 1;
     attacker->forced_man = -1;
     msim_step(sim, 33);
-    assert(attacker->flank_slot >= 0 && attacker->flank_owner == sim->minds[atlas].incoming_flank_slots);
-    assert(sim->minds[atlas].incoming_flank_slots[attacker->flank_slot] == 1);
+    assert(defender->state == AI_TARGET && defender->tgt == opponent && defender->counter == 1);
+    assert(defender->prev_state == AI_GODIRECT && defender->saved_tgt == -2 && defender->saved_node_tgt == 0x10001);
+    assert(attacker->flank_slot >= 0 && attacker->flank_owner == defender->incoming_flank_slots);
+    assert(defender->incoming_flank_slots[attacker->flank_slot] == 1);
     sim->units[opponent].destroyed = 1;
     msim_step(sim, 33);
     assert(attacker->flank_slot == -1 && !attacker->flank_owner);
+    assert(defender->state == AI_GODIRECT && !defender->counter &&
+           defender->tgt == -2 && defender->node_tgt == 0x10001);
 
     msim_free(sim);
     free(sim);
     world3d_free_actors(actors, count);
     msim_dos_int = old_dos;
     ai_dos_int = old_ai;
-    puts("PASS: merely selecting the resting BIG1 Atlas as an AI target leaves it powered down");
+    puts("PASS: DOS AI reacts to an active attacker and preserves the interrupted order");
+}
+
+static void dos_directional_jet_arithmetic(void)
+{
+    static const struct {
+        int32_t velocity[2];
+        int ticks, thrust, walk, direction;
+        int32_t travel[2], end[2];
+    } cases[] = {
+        {{924864, -799005}, 72, 7760, 621, 3, {889, -462}, {694248, -41061}},
+        {{10, -30}, 72, 7760, 621, 0, {0, -1}, {0, 0}},
+        {{-143450104, 0}, 155, 7760, 621, 3, {920749, 1422}, {922059754, 1202800}},
+        {{137884201, 220055554}, 218, 18411, 201, 3, {821408, 3122879}, {355985565, 1657568640}},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int32_t velocity[2], travel[2];
+        memcpy(velocity, cases[i].velocity, sizeof velocity);
+        msim_dos_air_motion(0, cases[i].thrust, cases[i].walk, cases[i].direction, cases[i].ticks, velocity, travel);
+        assert(!memcmp(travel, cases[i].travel, sizeof travel));
+        assert(!memcmp(velocity, cases[i].end, sizeof velocity));
+    }
+    puts("PASS: DOS horizontal jet movement, including retained 32-bit wrap");
 }
 
 int main(int argc, char **argv)
@@ -1113,6 +1320,7 @@ int main(int argc, char **argv)
     if (!archive) { fprintf(stderr, "%s\n", error); return 1; }
     dp_clear_roots(); dp_add_root(argv[2]);
     original_tra1_leg_turn();
+    original_player_ground_control();
     original_mcc1_drive();
     dos_gait_clock();
     original_gra1_travel();
@@ -1126,14 +1334,17 @@ int main(int argc, char **argv)
     dos_weapon_sound_clock();
     if (argc == 4) {
         dos_initial_ground_cache(archive);
+        dos_airborne_ground_sample(archive);
         dos_turret_startup(archive);
         dos_patrol_first_drive(archive);
+        dos_gunship_first_drive(archive);
         dos_escort_path_phase(archive);
         dos_resting_unit_targeted(archive);
     }
     dos_target_range();
     gra1_fire_profile(archive);
     dos_landing_brake();
+    dos_directional_jet_arithmetic();
     dos_avoidance_cadence();
     for (i = 0; i < sizeof mercs_ai_transport_fixtures / sizeof mercs_ai_transport_fixtures[0]; i++)
         run_fixture(archive, &mercs_ai_transport_fixtures[i]);

@@ -74,15 +74,15 @@ static void mercs_mfd_draw_one(int slot, int w, int h)
                     int full = vwf >= 1.0f && vhf >= 1.0f;
                     x0 = mx - hw; x1 = mx + hw; y0 = my - hh; y1 = my + hh;
                     if (g_vport == 3 && !g_wcam_live) hud_rect(g_hud, x0, y0, x1 - x0, y1 - y0, black);   /* weapon view, nothing in flight: black (DOS) */
-                    if (g_snow_show[0]) draw_snow(x0, y0, x1 - x0, y1 - y0);   /* display damage: SNOWCLR instead of the view (0x10011a40),
+                    if (mfd_snow(slot)) draw_snow(x0, y0, x1 - x0, y1 - y0);   /* display damage: SNOWCLR instead of the view (0x10011a40),
                                                                                   * in the moving box while it opens / closes */
-                    if(mode==MERCS_MFD_SATELLITE && full && !g_snow_show[0])mercs_satellite_marks(&vw2,0);
+                    if(mode==MERCS_MFD_SATELLITE && full && !mfd_snow(slot))mercs_satellite_marks(&vw2,0);
                     if (full) px_frame(&vw2, vblue);
                     else {
                         hud_line(g_hud, x0, y0, x1, y0, 1.0f, vblue); hud_line(g_hud, x1, y0, x1, y1, 1.0f, vblue);
                         hud_line(g_hud, x1, y1, x0, y1, 1.0f, vblue); hud_line(g_hud, x0, y1, x0, y0, 1.0f, vblue);
                     }
-                    if (!g_snow_show[0] && g_vport <= 3 && g_hs_vp[g_vport - 1].tex) {
+                    if (!mfd_snow(slot) && g_vport <= 3 && g_hs_vp[g_vport - 1].tex) {
                         /* the label (0x10011a70 -> 0x10023120: x = the window's left edge + half the instrument's full width
                          * (+0x44 / 2), y = its top + 2): while the window opens / closes it rides the moving left and top
                          * edges, clipped to the box */
@@ -247,7 +247,8 @@ static void mercs_mfd_draw_one(int slot, int w, int h)
             }
             }
             float tv_wf = 1, tv_hf = 1;
-            if (mode == MERCS_MFD_TARGET && g_layout_n > HUD_TARGET_TEXT && !g_tgtdisp_off && pow_window(1, &tv_wf, &tv_hf)) {
+            if (mode == MERCS_MFD_TARGET && g_layout_n > HUD_TARGET_TEXT &&
+                (!g_tgtdisp_off || mfd_snow(slot)) && pow_window(1, &tv_wf, &tv_hf)) {
                 /* CPIT supplies the original lower-left picture and text rectangles, 17 and 18. */
                 const hud_win tvw = cpit_window(HUD_TARGET_VIEW, 0, 0), txw = cpit_window(HUD_TARGET_TEXT, 0x28f, 0x28f);
                 HUD_SIDE(side);   /* left-hand: the box, its picture and text lines */
@@ -255,7 +256,7 @@ static void mercs_mfd_draw_one(int slot, int w, int h)
                 int shaded = (g_tgtdisp == 2 || (g_tgtdisp == 1 && g_tex_kind != 3)) && tgt >= 0 && g_cockpit && g_pow == 2;   /* drawn in 3D before the HUD */
                 int full = tv_wf >= 1.0f && tv_hf >= 1.0f;
                 if (!full) { bx += bw * (1.0f - tv_wf) * 0.5f; by += bh * (1.0f - tv_hf) * 0.5f; bw *= tv_wf; bh *= tv_hf; }
-                const int snow = g_snow_show[1];   /* display damage: SNOWCLR instead of the contents (0x10021710), also in the moving box */
+                const int snow = mfd_snow(slot);   /* display damage: SNOWCLR instead of the contents (0x10021710), also in the moving box */
                 if (!shaded) {   /* cleared to colour 0, opaque (0x100628a1; DOSBox 0,0,0): the whole window, both edges */
                     if (full) px_fill(&tvw, tvw.x0, tvw.y0, tvw.x1, tvw.y1, HP(0));
                     else hud_rect(g_hud, bx, by, bw, bh, HP(0));
@@ -277,7 +278,7 @@ static void mercs_mfd_draw_one(int slot, int w, int h)
                         hud_line(g_hud, bx + bw, by + bh, bx, by + bh, 1.2f, tfr); hud_line(g_hud, bx, by + bh, bx, by, 1.2f, tfr);
                     }
                 }
-                if (full && g_pow == 2) {   /* (not while starting up / shut down: the box alone - DOSBox YELLSCN1 / TNJ1SCN1 start-up)
+                if (full && g_pow == 2 && !g_tgtdisp_off) {   /* (not while starting up / shut down: the box alone - DOSBox YELLSCN1 / TNJ1SCN1 start-up)
                      * DOS footage: a mech target shows its damage outline, name below in red, range in green;
                      * otherwise the current nav point: VTGT_NP6 emblem, name and range below in yellow */
                     char info[48];
@@ -553,7 +554,7 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
         }
         float vp_wf = 1, vp_hf = 1, td_wf = 1, td_hf = 1;
         int vp_on = pow_window(1, &vp_wf, &vp_hf), td_on = pow_window(1, &td_wf, &td_hf);   /* windows 2 and 17 (see pow_update) */
-        if (g_vport && (g_vport != 3 || wcam >= 0) && vp_on && !g_snow_show[0] && vp_wf * vp_hf > 0) {
+        if (g_vport && (g_vport != 3 || wcam >= 0) && vp_on && !mfd_snow(slot) && vp_wf * vp_hf > 0) {
             /* DOS viewport box x 827-991, y 559-686 at 1024x768 = 516.9..619.4 x 349.4..428.8 in 640x480 units */
             glr_view vv = v;
             int px=left, py=bottom, pw=width, ph=height;
@@ -610,7 +611,7 @@ static void mercs_mfd_draw_views(glr *r,const glr_view *base,int w,int h)
             rb_viewport(0, 0, w, h);
         }
         if (wcam >= 0) g_wcam_live = 1;
-        if (mode == MERCS_MFD_TARGET && (g_tgtdisp == 2 || (g_tgtdisp == 1 && g_tex_kind != 3)) && g_layout_n > HUD_TARGET_VIEW && g_tgt_sel >= 0 && g_tgt_sel < g_actor_count && !g_hud_off && td_on && g_pow == 2 && !g_snow_show[1] &&
+        if (mode == MERCS_MFD_TARGET && (g_tgtdisp == 2 || (g_tgtdisp == 1 && g_tex_kind != 3)) && g_layout_n > HUD_TARGET_VIEW && g_tgt_sel >= 0 && g_tgt_sel < g_actor_count && !g_hud_off && td_on && g_pow == 2 && !mfd_snow(slot) &&
             !(g_tgt_sel < g_sim.actor_count && g_sim.units[g_tgt_sel].body_detached)) {
             /* (the model only with the mech up: 0x10021300 renders it when DAT_101de868 == 2 - starting up or shut down
              * the box stays black, also while it opens / closes) */

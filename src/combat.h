@@ -206,6 +206,7 @@ typedef struct {
     float         jet_fuel;         /* ticks, max combat_jet_fuel_max (c[0x30]); burns 1/tick, recharges 1/4 per tick */
     float         y, vy;            /* height (cm, absolute) and vertical speed (cm/tick) */
     float         ground;           /* terrain height under the unit (cm), set by the sim each step */
+    float         dos_attempted[3]; /* DOS contact velocity before rebound, cm/tick */
     int           dos_grounded;     /* DOS unit+120, established by the first support test */
     float         landed_vy;        /* the vertical speed (cm/tick, < 0) it touched down with this step from a fall or jump, else 0 */
     int           footstep_sound;   /* DOS gait key's pending sound, consumed by the controller */
@@ -402,12 +403,15 @@ void combat_override(combat_unit *u);
  * Returns 1 while airborne. */
 int  combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng);
 int  combat_jets_from_ground(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground);
-/* DOS physics reads the tank before the controller burns or refills it. */
-int  combat_jets_dos_motion(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground);
+/* DOS physics uses whole mission ticks and reads the tank before the controller burns or refills it. */
+int  combat_jets_dos_finish(combat_unit *u, int jetting, float y, float vy, int forced_landing);
+void combat_jets_dos_landing_damage(combat_unit *u, unsigned *rng);
+int32_t combat_dos_gravity(float gravity_g);
 void combat_jets_dos_fuel(combat_unit *u, int jetting, int ticks);
 /* the vertical displacement (cm) combat_jets would make this frame - for the 3D move test (engine 0x10019310 ->
  * 0x1000b5e0); nothing is changed */
 float combat_jets_dy(const combat_unit *u, int jetting, float dt);
+float combat_jets_dos_dy(const combat_unit *u, int jetting, int ticks, float *end_velocity);
 /* Is there thrust this physics step, using the edition's fuel timing? */
 int   combat_jets_firing(const combat_unit *u, int jetting, float dt);
 /* a touch-down at vertical speed vy (cm/tick) as combat_jets lands: fall damage beyond 16.154 cm/tick (Collision Damage on),
@@ -420,6 +424,9 @@ void combat_collision(combat_unit *u, float speed, float ny, float rel_deg, unsi
  * contact normal from the other unit's centre toward this one's (unit length, y up); facing = heading + torso twist;
  * other_tons scales a hit from above (head). Damages this unit only (each unit's own controller reports its contacts). */
 void combat_collision_unit(combat_unit *u, float dv, const float n[3], float facing_deg, int other_tons, unsigned *rng);
+/* DOS impact amount and contact angles use Q16; negative other_tons for scenery. */
+int32_t combat_dos_impact_amount(int32_t speed);
+void combat_dos_collision_damage(combat_unit *u, int32_t amount, int32_t normal_y, int32_t bearing, int other_tons, unsigned *rng);
 /* forward jet thrust (input +0x20, 0x10019310): with the jets on, thrust goes along the heading
  * instead of up and the mech glides level (no fall while not climbing). Adds to *hvel (cm/tick)
  * the horizontal speed change for this step. */
