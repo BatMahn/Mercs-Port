@@ -43,8 +43,9 @@ enum { RB_LESS, RB_LEQUAL };
  * Uniform slots 0/1: rb_world_frame / rb_world_draw (both stages).
  * Textures 0..3: main texture, DOS table, particle table, map palette.
  * HUD binding 0: x,y,u,v; fragment uniform 0: rb_hud_draw; texture 0.
- * PARTICLE binding 0: clip-position4, colour3; no uniforms or textures. */
-enum { RB_PROG_WORLD, RB_PROG_WORLD_DOS, RB_PROG_HUD, RB_PROG_PARTICLE, RB_PROG_COUNT };
+ * PARTICLE binding 0: clip-position4, colour3. RAIN binding 0: clip-position4,
+ * endpoint coordinates4. RAIN textures 0/1: scene colour and DOS palette. */
+enum { RB_PROG_WORLD, RB_PROG_WORLD_DOS, RB_PROG_HUD, RB_PROG_PARTICLE, RB_PROG_RAIN, RB_PROG_COUNT };
 /* the GPU backends (mw2port.cfg gpu=): AUTO = the platform's first (Windows Direct3D 12, then Vulkan) */
 enum { RB_GPU_AUTO, RB_GPU_D3D12, RB_GPU_VULKAN, RB_GPU_METAL };
 #define RB_STREAM 0xffffffffu   /* rb_vertex: the frame's transient data (rb_stream) */
@@ -69,6 +70,7 @@ int  rb_prewarm_count(void);
 void rb_prewarm(int i);
 void rb_target(rb_tex t);                /* draw into t (0: the window's picture) */
 rb_tex rb_current_target(void);
+int  rb_target_width(void);
 int  rb_target_height(void);
 /* glBlitFramebuffer: colour from src's rectangle to dst's (0: the window's picture), bottom-left coordinates */
 void rb_blit(rb_tex src, int sx0, int sy0, int sx1, int sy1, rb_tex dst, int dx0, int dy0, int dx1, int dy1, int linear);

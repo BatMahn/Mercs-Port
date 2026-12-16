@@ -146,7 +146,9 @@ struct glr {
     float  par_alpha;
     glr_palette_particle *palpar;
     int palpar_n, palpar_cap, palpar_solid;
-    float *palpar_vertices;             /* clip4 + palette RGB, six triangle vertices per primitive */
+    rb_tex rain_bg;
+    int rain_w, rain_h;
+    float *palpar_vertices;             /* clip4 + RGB3 or rain endpoints4 */
     uint8_t palpar_palette[256][3];
     glr_sprite spr[GLR_MAX_SPRITES];
     int    spr_n;
@@ -229,6 +231,7 @@ void glr_destroy(glr *r)
     rb_tex_delete(r->map_palette); rb_tex_delete(r->dos_tex); rb_tex_delete(r->ptab_tex);
     rb_tex_delete(r->ground_flat); rb_tex_delete(r->sky_flat); rb_tex_delete(r->mercs_ground_tex);
     rb_tex_delete(r->shd_mask);
+    rb_tex_delete(r->rain_bg);
     rb_buf_delete(r->env_vbo); rb_buf_delete(r->dome_vbo); free(r->dots[0]); free(r->dots[1]); rb_buf_delete(r->spr_vbo); rb_buf_delete(r->shd_vbo); free(r->shd); free(r->dvn);
     free(r->dome_v); free(r->dome_pfirst); free(r->dome_pcount); free(r->dome_pslot);
     free(r->par); free(r->palpar); free(r->palpar_vertices);
@@ -1620,13 +1623,13 @@ void glr_set_palette_particles(glr *r, const glr_palette_particle *p, int n,
 {
     if (!r) return;
     r->palpar_n = 0;
-    if (!p || !palette || n <= 0 || n > INT_MAX / 42) return;
+    if (!p || !palette || n <= 0 || n > INT_MAX / 48) return;
     if (n > r->palpar_cap) {
         glr_palette_particle *list = realloc(r->palpar, (size_t)n * sizeof *list);
         float *vertices;
         if (!list) return;
         r->palpar = list;
-        vertices = realloc(r->palpar_vertices, (size_t)n * 42 * sizeof *vertices);
+        vertices = realloc(r->palpar_vertices, (size_t)n * 48 * sizeof *vertices);
         if (!vertices) return;
         r->palpar_vertices = vertices;
         r->palpar_cap = n;
@@ -1645,20 +1648,99 @@ void glr_set_palette_particles(glr *r, const glr_palette_particle *p, int n,
  * points/lines into one-pixel screen quads while retaining their real endpoints,
  * near clipping, palette updates and depth. The earlier native point/line path
  * likewise did not claim DOS painter-order pixel equivalence. */
+static int dos_project_point(const glr *r, const float p[3], int *sx, int *sy, int *sz, int hud);
+
+/* Use the same 0.32 line walk as the shader to detect when a later
+ * streak will sample a pixel in this one. Occlusion can only remove pixels. */
+static int rain_covers_pixel(const float ends[4], int x, int y)
+{
+    const int x0 = (int)ends[0], y0 = (int)ends[1];
+    const int x1 = (int)ends[2], y1 = (int)ends[3];
+    if ((x < x0 && x < x1) || (x > x0 && x > x1) ||
+        (y < y0 && y < y1) || (y > y0 && y > y1)) return 0;
+    const int width = abs(x1 - x0), height = abs(y1 - y0);
+    if (!width || !height) return 1;
+    const int horizontal = width > height;
+    const uint32_t major = (uint32_t)(horizontal ? width : height);
+    const uint32_t minor = (uint32_t)(horizontal ? height : width);
+    const uint32_t step = minor == major ? UINT32_MAX : (uint32_t)(((uint64_t)minor << 32) / major);
+    const uint32_t along = (uint32_t)(horizontal ? abs(x - x0) : abs(y - y0));
+    const uint32_t across = (uint32_t)(horizontal ? abs(y - y0) : abs(x - x0));
+    return (((uint64_t)step * along + 0x80000000u) >> 32) == across;
+}
+
+static void draw_dos_rain(glr *r, size_t offset, int solid_nv, int nv, int x, int y, int w, int h)
+{
+    const rb_tex scene = rb_current_target();
+    const int rain_nv = nv - solid_nv;
+    const float *vertices = r->palpar_vertices + (size_t)solid_nv * 7;
+    /* Keep the saved palette index only while another batch can sample it. */
+    rb_rain_draw mode = {0};
+    int batch = 0;
+    rb_program(RB_PROG_RAIN);
+    rb_uniforms(0, &mode, sizeof mode);
+    rb_vertex(0, RB_STREAM, offset + (size_t)solid_nv * 7 * sizeof(float));
+    rb_texture(0, r->rain_bg);
+    rb_texture(1, r->dos_tex);
+    rb_blit(scene, x, y, x + w, y + h, r->rain_bg, x, y, x + w, y + h, 0);
+    for (int start = 6; start < rain_nv; start += 6) {
+        const float *sample = vertices + (size_t)start * 8 + 4;
+        for (int prev = batch; prev < start; prev += 6) {
+            const float *ends = vertices + (size_t)prev * 8 + 4;
+            if (!rain_covers_pixel(ends, (int)sample[0], (int)sample[1])) continue;
+            /* Draw in emitter order. Only a sample modified by a pending
+             * streak needs a fresh copy of the viewport. */
+            rb_draw(batch, start - batch);
+            rb_blit(scene, x, y, x + w, y + h, r->rain_bg, x, y, x + w, y + h, 0);
+            mode.u_alpha_mode[1] = 1;
+            rb_uniforms(0, &mode, sizeof mode);
+            batch = start;
+            break;
+        }
+    }
+    mode.u_alpha_mode[0] = 2;
+    rb_uniforms(0, &mode, sizeof mode);
+    rb_draw(batch, rain_nv - batch);
+    if (batch) {
+        mode.u_alpha_mode[0] = 1;
+        rb_uniforms(0, &mode, sizeof mode);
+        rb_blend(RB_BLEND_ADD);
+        rb_draw(0, batch);
+        rb_blend(RB_BLEND_OFF);
+    }
+}
+
 static void draw_palette_particles(glr *r, const float mvp[16],
-                                   const float remap[4], int shared_depth)
+                                   const float remap[4], int shared_depth, int fixed_dos_projection,
+                                   int x0, int y0, int w, int h)
 {
     static const int triangle[6] = {0, 1, 2, 0, 2, 3};
-    const float width = r->F.u_vp[0], height = r->F.u_vp[1];
-    int i, nv = 0, solid_nv = 0;
+    const float width = (float)w, height = (float)h;
+    int nv = 0, solid_nv = 0;
+    size_t vertex_floats = 0;
+    int indexed_rain = 0, rain_top = 0;
     size_t offset;
     void *upload;
     if (!r->palpar_n || width <= 0 || height <= 0) return;
-    for (i = 0; i < r->palpar_n; i++) {
+    if (r->dos && r->palpar_n > r->palpar_solid) {
+        const int tw = rb_target_width(), th = rb_target_height();
+        if (x0 >= 0 && y0 >= 0 && w <= tw - x0 && h <= th - y0) {
+            /* The main camera and inset windows share the same scratch target. */
+            if (r->rain_w != tw || r->rain_h != th) {
+                rb_tex_delete(r->rain_bg);
+                r->rain_bg = rb_target_try_new(tw, th, 0);
+                r->rain_w = tw;
+                r->rain_h = th;
+            }
+            indexed_rain = r->rain_bg != 0;
+            rain_top = th - y0 - h;
+        }
+    }
+    for (int i = 0; i < r->palpar_n; i++) {
         const glr_palette_particle *p = &r->palpar[i];
-        if (i == r->palpar_solid) solid_nv = nv;
-        float q[2][4], d[2], corners[4][4], colour[3];
+        float q[2][4], d[2], corners[4][4], payload[4];
         const int count = p->line ? 2 : 1;
+        const int stepped = indexed_rain && p->rain;
         int j, k;
         for (j = 0; j < count; j++) {
             const float *pos = j ? p->end : p->pos;
@@ -1678,6 +1760,31 @@ static void draw_palette_particles(glr *r, const float mvp[16],
             }
             if (q[0][3] <= 0 || q[1][3] <= 0) continue;
         }
+        if (stepped) {
+            for (j = 0; j < count; j++) {
+                float x = floorf((q[j][0] / q[j][3] * 0.5f + 0.5f) * width);
+                float y = floorf((0.5f - q[j][1] / q[j][3] * 0.5f) * height);
+                if (fixed_dos_projection) {
+                    /* DOS rain uses the integer point projection. Its
+                     * first endpoint must be inside the view. */
+                    const float *pos = j ? p->end : p->pos;
+                    const float point[3] = {pos[0], pos[1], -pos[2]};
+                    int sx, sy;
+                    const int inside = dos_project_point(r, point, &sx, &sy, NULL, 1);
+                    if (inside < 0 || (!j && !inside)) break;
+                    x = (float)sx;
+                    y = (float)sy;
+                }
+                if (!j && !(x >= 0 && x < width && y >= 0 && y < height)) break;
+                if (!(fabsf(x) < 4194304.0f && fabsf(y) < 4194304.0f)) break;
+                payload[j * 2] = (float)x0 + x;
+                payload[j * 2 + 1] = (float)rain_top + y;
+                q[j][0] = ((x + 0.5f) * 2.0f / width - 1.0f) * q[j][3];
+                q[j][1] = (1.0f - (y + 0.5f) * 2.0f / height) * q[j][3];
+            }
+            if (j < count) continue;
+            if (count == 1) { payload[2] = payload[0]; payload[3] = payload[1]; }
+        }
         for (j = 0; j < count; j++) {
             if (shared_depth) q[j][2] = remap[0] * q[j][2] + remap[1] * q[j][3];
             /* DOS canopy ranks occupy NDC[-1,-0.99): effects stay behind it. */
@@ -1688,13 +1795,22 @@ static void draw_palette_particles(glr *r, const float mvp[16],
             float dy = (q[1][1] / q[1][3] - q[0][1] / q[0][3]) * height;
             float length = sqrtf(dx * dx + dy * dy);
             if (length > 1e-6f) {
-                float ox = -dy / (length * width), oy = dx / (length * height);
+                /* Cover the pixel centers on either side of a stair step.
+                 * The rain shader discards pixels outside the DOS line. */
+                const float span = stepped ? 2.0f : 1.0f;
+                float ox = -dy * span / (length * width), oy = dx * span / (length * height);
                 for (j = 0; j < 4; j++) {
                     const int endpoint = j >= 2;
                     const float sign = j == 0 || j == 3 ? -1.0f : 1.0f;
                     memcpy(corners[j], q[endpoint], sizeof corners[j]);
                     corners[j][0] += sign * ox * corners[j][3];
                     corners[j][1] += sign * oy * corners[j][3];
+                    if (stepped) {
+                        /* Both endpoint pixels belong to the DOS line. */
+                        const float cap = endpoint ? 1.0f : -1.0f;
+                        corners[j][0] += cap * dx / (length * width) * corners[j][3];
+                        corners[j][1] += cap * dy / (length * height) * corners[j][3];
+                    }
                 }
             } else {
                 /* A zero-length line has the same portable coverage as a point. */
@@ -1705,36 +1821,39 @@ static void draw_palette_particles(glr *r, const float mvp[16],
                 }
             }
         } else {
-            float x = (floorf((q[0][0] / q[0][3] * 0.5f + 0.5f) * width) + 0.5f) * 2.0f / width - 1.0f;
-            float y = (floorf((q[0][1] / q[0][3] * 0.5f + 0.5f) * height) + 0.5f) * 2.0f / height - 1.0f;
+            const float sx = q[0][0] / q[0][3], sy = q[0][1] / q[0][3];
+            float x = stepped ? sx : (floorf((sx * 0.5f + 0.5f) * width) + 0.5f) * 2.0f / width - 1.0f;
+            float y = stepped ? sy : (floorf((sy * 0.5f + 0.5f) * height) + 0.5f) * 2.0f / height - 1.0f;
             for (j = 0; j < 4; j++) {
                 memcpy(corners[j], q[0], sizeof corners[j]);
                 corners[j][0] = (x + (j == 0 || j == 3 ? -1.0f : 1.0f) / width) * q[0][3];
                 corners[j][1] = (y + (j < 2 ? -1.0f : 1.0f) / height) * q[0][3];
             }
         }
-        for (k = 0; k < 3; k++) {
-            /* DOS rain steps the underlying framebuffer index by one. The
-             * RGB backend approximates that effect with a small additive lift. */
-            if (p->rain) colour[k] = 6.0f / 255.0f;
-            else colour[k] = (float)(r->dos ? r->dos_img[16][p->color][k] : r->palpar_palette[p->color][k]) / 255.0f;
+        if (!stepped) {
+            const uint8_t *rgb = r->dos ? r->dos_img[16][p->color] : r->palpar_palette[p->color];
+            for (k = 0; k < 3; k++) payload[k] = (p->rain ? 6.0f : (float)rgb[k]) / 255.0f;
         }
+        if (!p->rain) solid_nv += 6;
         for (j = 0; j < 6; j++) {
-            float *v = r->palpar_vertices + (size_t)nv++ * 7;
+            float *v = r->palpar_vertices + vertex_floats;
             memcpy(v, corners[triangle[j]], 4 * sizeof(float));
-            memcpy(v + 4, colour, 3 * sizeof(float));
+            memcpy(v + 4, payload, (stepped ? 4 : 3) * sizeof(float));
+            vertex_floats += stepped ? 8 : 7;
         }
+        nv += 6;
     }
     if (!nv) return;
-    if (r->palpar_solid == r->palpar_n) solid_nv = nv;
-    upload = rb_stream((size_t)nv * 7 * sizeof(float), &offset);
+    upload = rb_stream(vertex_floats * sizeof(float), &offset);
     if (!upload) return;
-    memcpy(upload, r->palpar_vertices, (size_t)nv * 7 * sizeof(float));
+    memcpy(upload, r->palpar_vertices, vertex_floats * sizeof(float));
     rb_program(RB_PROG_PARTICLE);
     rb_vertex(0, RB_STREAM, offset);
     rb_blend(RB_BLEND_OFF); rb_depth_test(1); rb_depth_write(0);
     if (solid_nv) rb_draw(0, solid_nv);
-    if (nv > solid_nv) {
+    if (indexed_rain && nv > solid_nv) {
+        draw_dos_rain(r, offset, solid_nv, nv, x0, y0, w, h);
+    } else if (nv > solid_nv) {
         rb_blend(RB_BLEND_ADD);
         rb_draw(solid_nv, nv - solid_nv);
         rb_blend(RB_BLEND_OFF);
@@ -3300,7 +3419,7 @@ static void draw_view(glr *r, const glr_view *v, int x0, int y0, int w, int h, i
 
     }
     if (r->palpar_n && !v->solo && !v->wire && v->ortho_w <= 0)
-        draw_palette_particles(r, mvp, depth_remap, shared_depth);
+        draw_palette_particles(r, mvp, depth_remap, shared_depth, fixed_dos_projection, x0, y0, w, h);
 
     rb_scissor(0, 0, 0, 0, 0);
 }

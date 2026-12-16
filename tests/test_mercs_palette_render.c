@@ -12,10 +12,9 @@ static uint8_t palette[256][3], pixels[128 * 128 * 4];
 static const uint8_t colour[3] = {17,231,49};
 static int passed, failed;
 
-static void inspect(glr *r, glr_view *v, const char *name, const uint8_t expected[3], int least, int most)
+static void inspect_pixels(const char *name, const uint8_t expected[3], int least, int most)
 {
     int i, count = 0;
-    gpu_test_draw(r, v, 128, 128);
     gpu_test_read_rgba(0, 0, 128, 128, pixels);
     for (i = 0; i < 128 * 128; i++)
         if (!memcmp(pixels + i * 4, expected, 3) && pixels[i * 4 + 3] == 255) count++;
@@ -23,6 +22,12 @@ static void inspect(glr *r, glr_view *v, const char *name, const uint8_t expecte
         fprintf(stderr, "%s: %d exact opaque palette pixels, expected %d..%d\n", name, count, least, most);
         failed++;
     } else passed++;
+}
+
+static void inspect(glr *r, glr_view *v, const char *name, const uint8_t expected[3], int least, int most)
+{
+    gpu_test_draw(r, v, 128, 128);
+    inspect_pixels(name, expected, least, most);
 }
 
 static void tests(glr *r)
@@ -112,6 +117,65 @@ static void tests(glr *r)
         glr_set_palette_particles(r, &p, 1, palette);
         inspect(r, &v, position ? "DOS cockpit covers near-edge palette effect" : "DOS cockpit covers palette effect", colour, 0, 0);
     }
+    glr_set_actors(r, &empty, palette, slots, 0, 0);
+    const uint8_t ramp_low[3] = {196,35,19}, ramp_high[3] = {25,47,208};
+    memcpy(palette[14], ramp_low, 3);
+    memcpy(palette[15], ramp_high, 3);
+    glr_set_dos_palette(r, palette);
+    v.dos_sky_index = 14;
+    v.dos_ground_index = 15;
+    v.dos_band = 0;
+    glr_palette_particle rain[3] = {{
+        .pos = {-30.5f * 300 / focal, 15.5f * 300 / focal, 300},
+        .end = {30.5f * 300 / focal, -15.5f * 300 / focal, 300},
+        .rain = 1, .line = 1
+    }};
+    glr_set_palette_particles(r, rain, 1, palette);
+    inspect(r, &v, "DOS rain samples above the horizon", ramp_high, 8193, 8250);
+    v.dos_sky_index = v.dos_ground_index = 15;
+    inspect(r, &v, "DOS rain steps down at the end of a ramp", ramp_low, 50, 75);
+    rain[1] = rain[0];
+    rain[1].rain = 2;
+    glr_set_palette_particles(r, rain, 2, palette);
+    inspect(r, &v, "DOS second rain streak reads the first", ramp_low, 0, 0);
+    rain[2] = rain[0];
+    glr_set_palette_particles(r, rain, 3, palette);
+    inspect(r, &v, "DOS next emitter reads the previous emitter's second streak", ramp_low, 50, 75);
+
+
+    memcpy(palette[3], ramp_high, 3);
+    glr_set_dos_palette(r, palette);
+    v.dos_sky_index = v.dos_ground_index = 14;
+    glr_set_palette_particles(r, rain, 2, palette);
+    inspect(r, &v, "DOS crossing rain retains the first streak's duplicate palette index", ramp_low, 16384, 16384);
+    memset(palette[3], 0, 3);
+    glr_set_dos_palette(r, palette);
+    v.dos_sky_index = v.dos_ground_index = 15;
+
+    /* DOS truncates the 1/6 step before adding it for each pixel.
+     * The fourth pixel is just below the midpoint on the minor axis. */
+    rain[0].pos[0] = (42 - 63.5f) * 300 / focal;
+    rain[0].pos[1] = (63.5f - 39) * 300 / focal;
+    rain[0].end[0] = (48 - 63.5f) * 300 / focal;
+    rain[0].end[1] = (63.5f - 40) * 300 / focal;
+    glr_set_palette_particles(r, rain, 1, palette);
+    inspect(r, &v, "DOS diagonal rain walks exactly seven pixels", ramp_low, 7, 7);
+    for (int x = 42; x <= 48; x++) {
+        const int y = x <= 45 ? 39 : 40;
+        if (memcmp(pixels + ((127 - y) * 128 + x) * 4, ramp_low, 3)) {
+            fprintf(stderr, "DOS rain at x=%d misses its integer line row %d\n", x, y);
+            failed++;
+        }
+    }
+
+    static const float black[4] = {0,0,0,1};
+    rain[0].pos[0] = rain[0].end[0] = -40;
+    rain[0].pos[1] = 75;
+    rain[0].end[1] = -75;
+    glr_set_palette_particles(r, rain, 1, palette);
+    rb_clear(black, 1, 1);
+    glr_draw_rect(r, &v, 29, 9, 84, 72);
+    inspect_pixels("DOS rain uses the inset origin and includes both endpoints", ramp_low, 22, 22);
     glr_set_palette_particles(r, NULL, 0, NULL);
 }
 

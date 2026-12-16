@@ -298,7 +298,13 @@ int combat_init(combat_unit *u, prj_archive *a, const char *loadout)
     u->rating = combat_mek_rating(&d);
     u->tons = (int)d.tonnage;   /* controller +0xe4 (MEK +0x00): the head-hit ratio in 0x1000c1f0 */
     u->jets = (int)d.jump_mp;
-    u->jet_ddy = d.walk_mp ? (float)d.jump_mp / (float)d.walk_mp * 0.1184f : 0;
+    if (combat_jet_refill_dos) {
+        /* DOS 0x5fca6 divides the jump and walk MP in Q16 before scaling thrust. */
+        const int64_t ratio = d.walk_mp ? (int64_t)d.jump_mp * 65536 / d.walk_mp : 0;
+        u->jet_ddy = (float)((ratio * 0x1e50 + 32768) >> 16) / 65536.0f;
+    } else {
+        u->jet_ddy = d.walk_mp ? (float)d.jump_mp / (float)d.walk_mp * 0.1184f : 0;
+    }
     u->jet_fuel = u->jets > 0 ? combat_jet_fuel_max : 0;
     /* DOS0x5f6d2 / Windows0x1000b34d builds every ammo type pool BEFORE
      * matching mounts. A destroyed gun can leave live ammunition in the
@@ -773,7 +779,11 @@ static void crit_item(combat_unit *t, int loc, int idx, int silent)
         } else if (eq == MEK_EQ_COCKPIT) t->destroyed = 1;              /* cockpit */
         else if (eq == MEK_EQ_LIFE_SUPPORT) { if (g_planet.hostile) t->destroyed = 1; }   /* life support */
         else if (eq == MEK_EQ_JUMP_JET) {                                 /* jump jet */
-            if (t->jets < 1) t->jet_ddy = 0; else t->jet_ddy -= t->jet_ddy / (float)t->jets;
+            if (t->jets < 1) t->jet_ddy = 0;
+            else if (combat_jet_refill_dos) {
+                const int32_t thrust = (int32_t)lrintf(t->jet_ddy * 65536.0f);
+                t->jet_ddy = (float)(thrust - thrust / t->jets) / 65536.0f;   /* DOS 0x2ff97 */
+            } else t->jet_ddy -= t->jet_ddy / (float)t->jets;
             if (t->jets > 0) t->jets--;
             if (t->jets == 0) t->jet_fuel = -2;
         }
@@ -1413,10 +1423,39 @@ static void jet_fuel_windows(combat_unit *u, int jetting, float ticks)
     jet_heat(u, ticks);
 }
 
-static int jet_motion(combat_unit *u, int jet, float ticks, unsigned *rng, int supported)
+int32_t combat_dos_gravity(float gravity_g)
+{
+    return (int32_t)(((int64_t)lrintf(gravity_g * 65536.0f) * 0x794 + 32768) >> 16);
+}
+
+static int dos_jet_active(const combat_unit *u, int jetting)
+{
+    return jet_held(u, jetting) && !u->offline && u->jet_fuel > 0;
+}
+
+/* DOS 0x30ff3 adds damping while rising. A turn or directional
+ * jets cancel lift and leave gravity active while rising. */
+static int32_t dos_jet_acceleration(int32_t velocity, int32_t gravity, int32_t thrust, int32_t damping, int directional)
+{
+    if (directional) return velocity > 0 ? -gravity : 0;
+    const int32_t lift = thrust - gravity;
+    if (velocity <= 0 || damping <= 0) return lift;
+    const int64_t drag = (-(int64_t)lift * 3640 * velocity + 32768) >> 16;
+    return lift + (int32_t)(drag / damping);
+}
+
+static float jet_travel_windows(const combat_unit *u, int jet, float ticks, float *end_velocity)
 {
     const float g = 0.0296f * g_planet.gravity_g;
-    float a;
+    float a = -g;
+    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
+    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;   /* forward thrust: no lift, level glide */
+    *end_velocity = u->vy + a * ticks;
+    return (0.5f * a * ticks + u->vy) * ticks;
+}
+
+static int jet_motion_windows(combat_unit *u, int jet, float ticks, unsigned *rng, int supported)
+{
     u->landed_vy = 0;
     if (u->body_detached) { u->vy = 0; return 0; }
     /* standing / walking (engine 0x10019310 -> 0x10019e28): the unit stands only with its feet at or under the ground
@@ -1428,11 +1467,9 @@ static int jet_motion(combat_unit *u, int jet, float ticks, unsigned *rng, int s
         u->vy = 0;
         return u->y > u->ground;
     }
-    a = -g;
-    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
-    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;   /* forward thrust: no lift, level glide */
-    u->y += (0.5f * a * ticks + u->vy) * ticks;
-    u->vy += a * ticks;
+    float end_velocity;
+    u->y += jet_travel_windows(u, jet, ticks, &end_velocity);
+    u->vy = end_velocity;
     if (u->y <= u->ground) {
         if (u->vy < -16.154f && !u->no_collision_damage && !u->destroyed) {   /* fall damage to both legs (0x10019310: only with
                                                                           * Collision Damage on, DAT_1024ac6c + 3; a wreck lands
@@ -1451,28 +1488,56 @@ static int jet_motion(combat_unit *u, int jet, float ticks, unsigned *rng, int s
     return 1;
 }
 
-int combat_jets_dos_motion(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground)
+int combat_jets_dos_finish(combat_unit *u, int jetting, float y, float vy, int forced_landing)
 {
-    /* DOS 0x30fc1 applies thrust with the fuel present at the start of physics. */
-    int jet = jet_held(u, jetting) && !u->offline && u->jet_fuel > 0;
-    u->jet_on = jet;
-    /* 0x31236 uses the previous support flag to suppress gravity.
-     * At spawn it is clear, even with the feet at authored ground level. */
-    int airborne = jet_motion(u, jet, dt * COMBAT_TICKS_PER_S, rng, u->dos_grounded && u->y <= previous_ground);
-    u->dos_grounded = !airborne && !u->body_detached;
-    return airborne;
+    u->jet_on = dos_jet_active(u, jetting);
+    u->landed_vy = 0;
+    if (u->body_detached) {
+        u->vy = 0;
+        u->dos_grounded = 0;
+        return 0;
+    }
+    /* DOS 0x317a0..0x31869 sets the support flag at equality, but
+     * retains the velocity there. Only travel below ground lands. */
+    if (forced_landing || y < u->ground) {
+        u->landed_vy = vy;
+        y = u->ground;
+        vy = 0;
+    }
+    u->y = y;
+    u->vy = vy;
+    u->dos_grounded = y <= u->ground;
+    return !u->dos_grounded;
+}
+
+void combat_jets_dos_landing_damage(combat_unit *u, unsigned *rng)
+{
+    if (u->no_collision_damage || u->destroyed || u->landed_vy >= -0x102762 / 65536.0f) return;
+    /* DOS 0x317e8 applies damage to both legs after the landing sound.
+     * Its signed division discards the fractional part before scaling. */
+    const int32_t vy = (int32_t)lrintf(u->landed_vy * 65536.0f);
+    const int64_t damage_q16 = ((int64_t)vy + 0x102762) * 65536 / -0x204ec4 * 50;
+    const float damage = (float)damage_q16 / 65536.0f;
+    combat_damage_src = "fall";
+    apply_damage_at(u, damage, 0, 8, rng);
+    apply_damage_at(u, damage, 0, 7, rng);
+    combat_damage_src = "weapon";
 }
 
 int combat_jets_from_ground(combat_unit *u, int jetting, float dt, unsigned *rng, float previous_ground)
 {
     float ticks = dt * COMBAT_TICKS_PER_S;
     if (combat_jet_refill_dos) {
-        int airborne = combat_jets_dos_motion(u, jetting, dt, rng, previous_ground);
-        combat_jets_dos_fuel(u, jetting, (int)lrintf(ticks));
+        const int elapsed = (int)lrintf(ticks);
+        float vy;
+        const float dy = combat_jets_dos_dy(u, jetting, elapsed, &vy);
+        const int airborne = combat_jets_dos_finish(u, jetting, u->y + dy, vy, 0);
+        combat_jets_dos_landing_damage(u, rng);
+        combat_jets_dos_fuel(u, jetting, elapsed);
         return airborne;
     }
     jet_fuel_windows(u, jetting, ticks);
-    return jet_motion(u, u->jet_on, ticks, rng, u->y <= previous_ground);
+    return jet_motion_windows(u, u->jet_on, ticks, rng, u->y <= previous_ground);
 }
 
 int combat_jets(combat_unit *u, int jetting, float dt, unsigned *rng)
@@ -1499,24 +1564,38 @@ void combat_land(combat_unit *u, float vy, unsigned *rng)
 
 int combat_jets_firing(const combat_unit *u, int jetting, float dt)
 {
+    if (combat_jet_refill_dos) return dos_jet_active(u, jetting);
     if (!jet_held(u, jetting)) return 0;
-    if (combat_jet_refill_dos) return !u->offline && u->jet_fuel > 0;
     return u->jet_fuel - (u->infinite_jets ? 0 : dt * COMBAT_TICKS_PER_S) > 0;
+}
+
+float combat_jets_dos_dy(const combat_unit *u, int jetting, int ticks, float *end_velocity)
+{
+    float unused;
+    if (!end_velocity) end_velocity = &unused;
+    const int jet = dos_jet_active(u, jetting);
+    if (!jet && fabsf(u->vy) < 1e-7f && u->dos_grounded) {
+        *end_velocity = 0;
+        return 0;
+    }
+    /* DOS 0x3126e integrates the average Q16 velocity over whole ticks. */
+    const int32_t start = (int32_t)lrintf(u->vy * 65536.0f);
+    const int32_t gravity = combat_dos_gravity(g_planet.gravity_g);
+    const int32_t acceleration = jet ? dos_jet_acceleration(start, gravity, (int32_t)lrintf(u->jet_ddy * 65536.0f),
+                                                           (int32_t)g_planet.jet_damping, u->jet_forward) : -gravity;
+    const int64_t change = (int64_t)acceleration * ticks;
+    *end_velocity = (float)(start + change) / 65536.0f;
+    return (float)(((start + (change >> 1)) * ticks) >> 16);
 }
 
 float combat_jets_dy(const combat_unit *u, int jetting, float dt)
 {
-    /* combat_jets' vertical move for this frame without making it (engine 0x10019310: the move 0x1000b5e0 gets
-     * (v + a ticks / 2) ticks in y with the x / z parts) - the same fuel, thrust and standing rules */
-    const float g = 0.0296f * g_planet.gravity_g;
-    float ticks = dt * COMBAT_TICKS_PER_S, a;
-    int jet = combat_jets_firing(u, jetting, dt);
-    if (!jet && fabsf(u->vy) < 1e-7f && u->y <= u->ground &&
-        (!combat_jet_refill_dos || u->dos_grounded)) return 0.0f;
-    a = -g;
-    if (jet) a = u->jet_ddy - g + (u->vy > 1e-7f ? (g - u->jet_ddy) / g_planet.jet_damping * u->vy * 3620.0f : 0);
-    if (jet && u->jet_forward) a = u->vy > 1e-7f ? -g : 0;
-    return (0.5f * a * ticks + u->vy) * ticks;
+    const float ticks = dt * COMBAT_TICKS_PER_S;
+    if (combat_jet_refill_dos) return combat_jets_dos_dy(u, jetting, (int)lrintf(ticks), NULL);
+    const int jet = combat_jets_firing(u, jetting, dt);
+    float end_velocity;
+    if (!jet && fabsf(u->vy) < 1e-7f && u->y <= u->ground) return 0.0f;
+    return jet_travel_windows(u, jet, ticks, &end_velocity);
 }
 
 /* engine 0x1000c1f0: where a collision lands, by the contact normal (pointing from what was struck toward the unit, y up):
@@ -1561,6 +1640,35 @@ void combat_collision_unit(combat_unit *u, float dv, const float n[3], float fac
 {
     combat_damage_src = "unit";
     collide(u, dv, n[1], atan2f(-n[0], -n[2]) * 57.29578f - facing_deg, other_tons, 0, rng);
+    combat_damage_src = "weapon";
+}
+
+int32_t combat_dos_impact_amount(int32_t speed)
+{
+    if (speed <= 0x30d40) return 0;
+    return (int32_t)(((int64_t)speed - 0x30d40) * 65536 / 0x13d620) * 3;
+}
+
+/* DOS 0x28d78 resolves both unit and scenery impact damage. */
+void combat_dos_collision_damage(combat_unit *u, int32_t amount, int32_t normal_y, int32_t bearing, int other_tons, unsigned *rng)
+{
+    if (amount <= 0 || u->destroyed || u->invulnerable || u->no_collision_damage || getenv("MERCS_NO_COLLISION_DAMAGE")) return;
+    combat_damage_src = other_tons < 0 ? "terrain" : "unit";
+    if (normal_y < -0xddb4) {
+        const int tons = u->tons > 0 ? u->tons : 1;
+        const int64_t head = (int64_t)amount * 4 * other_tons / tons;
+        if (head > amount) amount = (int32_t)head;
+        apply_damage_at(u, (float)amount / 65536.0f, 0, 1, rng);
+    } else if (normal_y > 0xb505) {
+        const float leg = (float)(amount >> 1) / 65536.0f;
+        apply_damage_at(u, leg, 0, 7, rng);
+        apply_damage_at(u, leg, 0, 8, rng);
+    } else {
+        const int32_t angle = bearing < 0 ? -bearing : bearing;
+        const int arm = angle >= 45 * 65536 && angle <= 135 * 65536;
+        const int location = bearing > 0 ? (arm ? 5 : 2) : (arm ? 6 : 4);
+        apply_damage_at(u, (float)amount / 65536.0f, 0, location, rng);
+    }
     combat_damage_src = "weapon";
 }
 

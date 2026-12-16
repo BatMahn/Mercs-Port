@@ -107,6 +107,11 @@ typedef struct {
 typedef char rb_hud_draw_size_check[sizeof(rb_hud_draw) == 44 ? 1 : -1];
 
 typedef struct {
+    int32_t u_alpha_mode[4];
+} rb_rain_draw;   /* 16 bytes */
+typedef char rb_rain_draw_size_check[sizeof(rb_rain_draw) == 16 ? 1 : -1];
+
+typedef struct {
     float u_color[4];
 } rb_clear_draw;   /* 16 bytes */
 typedef char rb_clear_draw_size_check[sizeof(rb_clear_draw) == 16 ? 1 : -1];
@@ -119,7 +124,7 @@ typedef struct {
     const unsigned char *dxil; size_t dxil_size;     /* Direct3D 12, entry "main" */
     const char *msl; size_t msl_size;                /* Metal (MSL 2.1 source), entry "main0" */
 } rb_shader_blob;
-enum { RB_SH_WORLD_VS, RB_SH_WORLD_FS, RB_SH_WORLD_DOS_VS, RB_SH_WORLD_DOS_FS, RB_SH_HUD_VS, RB_SH_HUD_FS, RB_SH_PALETTE_PARTICLE_VS, RB_SH_PALETTE_PARTICLE_FS, RB_SH_CLEAR_VS, RB_SH_CLEAR_FS, RB_SH_COUNT };
+enum { RB_SH_WORLD_VS, RB_SH_WORLD_FS, RB_SH_WORLD_DOS_VS, RB_SH_WORLD_DOS_FS, RB_SH_HUD_VS, RB_SH_HUD_FS, RB_SH_PALETTE_PARTICLE_VS, RB_SH_PALETTE_PARTICLE_FS, RB_SH_RAIN_VS, RB_SH_RAIN_FS, RB_SH_CLEAR_VS, RB_SH_CLEAR_FS, RB_SH_COUNT };
 extern const rb_shader_blob rb_shader_blobs[RB_SH_COUNT];
 
 #endif

@@ -221,6 +221,17 @@ static int condition(const ai_mind *m, const ai_rule *r, const ai_view *v)
     }
 }
 
+static void ai_resume_order(ai_mind *m)
+{
+    m->counter = 0;
+    m->entered = 1;
+    m->entered_from = m->state;
+    m->state = m->prev_state;
+    m->tgt = m->saved_tgt;
+    m->node_tgt = m->saved_node_tgt;
+    m->target = m->state == AI_TARGET || m->state == AI_ATTACK;
+}
+
 /* actions (engine table 0x1024bc90): non-zero = commit */
 static int action(ai_mind *m, const ai_rule *r)
 {
@@ -230,11 +241,7 @@ static int action(ai_mind *m, const ai_rule *r)
     case 2: m->prev_state = m->state; m->saved_tgt = m->tgt; m->saved_node_tgt = m->node_tgt; m->counter = 1; return 1;   /* push (state, target); depth 1 */
     case 3:   /* 0x10013320: pop - with nothing pushed the rule commits; else back to the pushed state, no commit */
         if (m->counter == 0) return 1;
-        m->counter = 0;
-        m->entered = 1; m->entered_from = m->state;   /* 0x10013320 -> 0x10013e00(pushed state, pushed target) */
-        m->state = m->prev_state;
-        m->tgt = m->saved_tgt; m->node_tgt = m->saved_node_tgt;
-        m->target = m->state == AI_TARGET || m->state == AI_ATTACK;
+        ai_resume_order(m);   /* DOS 0x2c17c restores the saved state and target. */
         m->rule_fired = 1;
         return 0;
     case 4: m->post_cond = r->cond; return 0;   /* 0x100141e0: post (cond, +0xdc) to the leader - itself if it leads; no state change */
@@ -685,7 +692,15 @@ void ai_step(const ai_library *lib, ai_mind *m, const ai_view *v, float dt)
     }
     m->rule_fired = fired;
     if (m->state != AI_GODIRECT) m->to_navref = 0;
-    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) { m->entered = 1; m->entered_from = m->state; m->state = m->prev_state; m->target = 0; }
+    if (!v->has_enemy && (m->state == AI_TARGET || m->state == AI_ATTACK) && !fired) {
+        if (ai_dos_int && m->counter) ai_resume_order(m);
+        else {
+            m->entered = 1;
+            m->entered_from = m->state;
+            m->state = m->prev_state;
+            m->target = 0;
+        }
+    }
     if (m->state != AI_ATTACK && m->man >= 0) { m->prev_man = m->man; m->man = -1; m->reverse = 0; m->jet_side = 0; }
     if (m->flank_slot >= 0 && (m->state != AI_ATTACK || m->man != 1 || !v->has_enemy || m->flank_owner != v->flank_slots))
         ai_release_flank(m);

@@ -130,6 +130,7 @@ typedef struct {
     ai_mind     *minds;          /* per actor */
     int          ai_ok;
     combat_planet planet;        /* the mission's PLNT values */
+    int32_t     dos_slope_limit; /* PLNT drive correction threshold in Q16 */
     int          sound_range_m;  /* Original CLIM payload+4 signed meters; zero disables its range gate. */
     float        sound_listener[3];
     int          sound_listener_ok, sound_listener_cockpit;
@@ -227,6 +228,7 @@ typedef struct {
     unsigned    *fly_seen;       /* [actor + 1] (0 the player): the blown-off locations already sent flying (blow_offs) */
     float       *radius;         /* per actor: contact radius, cm (MGEO int[6]; engine 0x1000ba20 touches at r1 + r2) */
     float        player_radius;
+    int          player_contact; /* contacted actor encoded as actor + 2, 0 when clear */
     float        player_vel[3];  /* the player's velocity, cm/tick (x, y, z; set by the front end): mech contacts use the
                                   * relative speed (engine 0x1000c160) */
     /* the player's autopilot obstacle avoidance (DOS 0x2db80 / 0x100201c0 on the player's unit record): +0x18a avoid side,
@@ -475,6 +477,9 @@ void msim_jet_audio(msim *s, const mech3d *m, const combat_unit *u, float elapse
 /* Accepted guided AI firing decision: original GPS6 roll and player-only
  * ENEMYFIR cue. Return1 when original0x100234a9 also sets forced lock0x80. */
 int msim_enemy_fire_notice(msim *s, int actor, int target);
+/* DOS motion ground query keeps the original cached normal for a flat terrain leaf. */
+float msim_dos_motion_ground(msim *s, float x, float z, float y, float normal[3]);
+float msim_dos_slope_drive(const msim *s, float drive, const float normal[3], float heading, int ticks);
 /* As msim_ground, also giving the chosen surface's normal (n[3]; up for boxes and the flat plane). */
 float msim_ground_n(const msim *s, float x, float z, float y, float *n);
 /* Locomotion (engine 0x10019310): a step from (x0, z0) to (x, z) at height y is refused when steep
@@ -499,6 +504,12 @@ int  msim_unit_inside(msim *s, int self, int other, const float p1[3], float n[3
  * projected onto the sphere (centre q, r1 + r2 = rr) of the move's end p1 is tested again; the end lies on the sphere, so
  * whether it is "inside" (refused: the velocity doubled, 0x102473d4) is decided by rounding - the engine's own arithmetic
  * emulated here (3D floats ~50 %, DOS whole cm ~12 %, msim_dos_int). 1: refused. */
+int msim_dos_unit_impact(msim *s, int self, const float start[3], float height, float radius,
+                        const float center[3], float normal[3], float combined_radius,
+                        const float velocity[3], const float other[3], float end[3], float bounce[3]);
+void msim_dos_unit_damage(msim *s, int self, int other, const float normal[3], float facing);
+int32_t msim_dos_impact_speed(const combat_unit *unit);
+void msim_dos_world_damage(msim *s, int actor, int32_t speed, const float normal[3], float facing);
 int  msim_contact_retest(const float p0[3], const float p1[3], const float q[3], float rr);
 /* the representation actor k is drawn and collided at (0-3; see col_repr) and its collision model, posed as the unit */
 int  msim_unit_repr(const msim *s, int k);
@@ -513,11 +524,11 @@ const mech3d *msim_unit_hull(const msim *s, int k);
  * impact is harmless (a climbable face with the feet in the ground window: no damage, no sound, no contact). */
 void msim_block_normal(float n[3]);   /* the normal of the surface that refused the last msim_can_step_hr move */
 const char *msim_block_what(void);   /* TEST ONLY: the model name of what refused it */
-int  msim_world_impact(const msim *s, float x0, float z0, float *x, float *z, float y, float H, float R, const float n[3],
+int  msim_world_impact(msim *s, float x0, float z0, float *x, float *z, float y, float H, float R, const float n[3],
                        float heading_deg, float *speed, float *across);
 /* the same for a 3D move (msim_can_move): *dy the move's vertical part in, the vertical move made out; *vy the vertical
  * velocity (cm/tick) in (its share of |velocity|), the reflected one out */
-int  msim_world_impact3(const msim *s, float x0, float z0, float *x, float *z, float y, float *dy, float H, float R,
+int  msim_world_impact3(msim *s, int self, float x0, float z0, float *x, float *z, float y, float *dy, float H, float R,
                         float heading_deg, float *speed, float *across, float *vy);
 /* Inside a type 1 obstacle's XZ box (walls, buildings: engine 0x1000d520, any height)? n = its face normal. */
 int  msim_wall_at(const msim *s, float x, float z, float n[3]);
@@ -543,8 +554,15 @@ void msim_drive_step(float *thr, float *spd, float *vel, float thr_target, float
 float msim_top_speed(int walk_mp, float gravity_g);
 /* the player's throttle preset n (0 = STOP .. 9 = FULL) as a fraction of full: DOS n x 113 / 0x400 */
 float msim_throttle_preset(int n);
-/* the directional jets' drag coefficients in the DOS edition's integers (DOS 0x26ba2): thrust T (cm/tick^2) and top
- * walking speed (cm/s) in; drag per tick = S x (k S + B) for the drift speed S (cm/tick) */
+/* DOS free motion takes a degree Q16 heading, Q16 thrust and
+ * native walk speed. It updates world Q16 velocity and whole-centimetre travel. */
+int32_t msim_dos_player_turn_demand(float input, float speed, int jetting, int mobile);
+float msim_dos_leg_step(int32_t *rate, int32_t demand, float heading, int ticks);
+void msim_dos_drive_servos(float *throttle, float *drive_speed, float input, float top, int reverse, int enabled, int slow, int ticks);
+void msim_dos_ground_motion(int32_t heading, int32_t speed, int ticks, int32_t velocity[2], int32_t move[2]);
+void msim_dos_air_motion(int32_t heading, int32_t thrust, int32_t walk, int direction,
+                        int ticks, int32_t velocity[2], int32_t move[2]);
+/* The directional jet drag coefficients, in units of cm and ticks. */
 void msim_jet_drag(float thrust, float top_cm_s, float *k, float *B);
 
 #endif

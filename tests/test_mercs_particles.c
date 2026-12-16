@@ -165,7 +165,7 @@ static void original_weather(void)
     vec(first->pos, (const int[]){5094, 10000, -33200});
     vec(first->offset[0], (const int[]){-2, -1275, 1});
     assert(mercs_particles_collect_weather(&p, NULL, NULL, 80000, vertices, 2) == 2);
-    assert(vertices[0].line && vertices[0].rain && vertices[1].rain);
+    assert(vertices[0].line && vertices[0].rain == 1 && vertices[1].rain == 2);
     assert(vertices[0].pos[1] == 8725 && vertices[0].end[1] == 8100);
     p.random_index = 7;   /* one reactor deadline precedes the weather update */
     mercs_particles_step(&p, 280);
