@@ -106,7 +106,7 @@ make mercs
 ./mercs
 ```
 
-The data-folder chooser uses zenity or kdialog. Keep the normal SDL3 video and
+The first-launch file and folder dialogs use an XDG desktop portal, Zenity, or KDialog on Linux. Keep the normal SDL3 video and
 audio backends enabled for interactive play. For unattended tests, SDL3's
 driver environment variables use underscores:
 
@@ -142,7 +142,7 @@ MSYS2 environment. Windows 10/11 defaults to Direct3D 12; Combat Variables
 lets you select Vulkan. If the selected GPU API cannot initialize, Mercs tries
 the other. `gpu=auto|d3d12|vulkan` is saved in `mercsport.cfg`.
 
-The native Windows picker is retained; the OpenGL loader is retired. This
+First-launch setup uses the native Windows dialogs through SDL3. The OpenGL loader is retired. This
 revision cross-compiles and links with MinGW-w64 and SDL3 3.4.18. Its imports
 contain no OpenGL DLL. Native Windows launch, device fallback and graphics
 execution remain to be tested on Windows.

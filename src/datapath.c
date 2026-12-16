@@ -9,6 +9,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -100,13 +103,18 @@ static uint32_t rd32(const unsigned char *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* "MW2.PRJ;1" and "MW2.PRJ" both match "mw2.prj"; "README." matches "readme". */
-static int iso_name_eq(const unsigned char *name, size_t len, const char *want)
+/* Strip the ISO file version and a trailing dot on extensionless names. */
+static size_t iso_name_length(const unsigned char *name, size_t len)
 {
-    size_t n = 0, w = strlen(want);
+    size_t n = 0;
     while (n < len && name[n] != ';') n++;
     if (n > 0 && name[n - 1] == '.') n--;
-    return n == w && strncasecmp((const char *)name, want, n) == 0;
+    return n;
+}
+
+static int iso_primary(const unsigned char pvd[ISO_SECTOR])
+{
+    return pvd[0] == 1 && memcmp(pvd + 1, "CD001", 5) == 0 && pvd[6] == 1;
 }
 
 /* Find want in the directory at (lba, size). Fills the entry's extent. */
@@ -125,7 +133,8 @@ static int iso_find(FILE *f, uint32_t lba, uint32_t size, const char *want,
             if (rl < 34 || off + rl > ISO_SECTOR) return -1;
             {
                 unsigned nl = sec[off + 32];
-                if (33u + nl <= rl && iso_name_eq(sec + off + 33, nl, want)) {
+                if (33u + nl <= rl && iso_name_length(sec + off + 33, nl) == strlen(want) &&
+                    strncasecmp((const char *)sec + off + 33, want, strlen(want)) == 0) {
                     *out_lba = rd32(sec + off + 2);
                     *out_size = rd32(sec + off + 10);
                     *is_dir = (sec[off + 25] & 2) != 0;
@@ -168,8 +177,8 @@ int dp_add_iso_root(const char *iso_path, const char *subdir)
     f = fopen(iso_path, "rb");
     if (!f) return -1;
     r = &g_roots[g_root_count];
-    ok = fseek(f, 16L * ISO_SECTOR, SEEK_SET) == 0 && fread(pvd, 1, ISO_SECTOR, f) == ISO_SECTOR &&
-         pvd[0] == 1 && memcmp(pvd + 1, "CD001", 5) == 0;
+    ok = fseek(f, 16L * ISO_SECTOR, SEEK_SET) == 0 &&
+         fread(pvd, 1, ISO_SECTOR, f) == ISO_SECTOR && iso_primary(pvd);
     if (ok) {
         r->iso_lba = rd32(pvd + 156 + 2);    /* root directory record */
         r->iso_size = rd32(pvd + 156 + 10);
@@ -182,6 +191,152 @@ int dp_add_iso_root(const char *iso_path, const char *subdir)
     strcpy(r->path, iso_path);
     g_root_count++;
     return 0;
+}
+
+/* Import the primary ISO tree. The retail CD uses single-extent files and
+ * 2048-byte sectors. Ignore Rock Ridge metadata, including links. */
+typedef struct {
+    FILE *image;
+    uint64_t size, remaining, start;
+    int sector_size;
+} iso_import;
+
+/* The file system sees only the 2048 user-data bytes in each MODE1 sector. */
+static int iso_import_read(iso_import *import, uint64_t offset, unsigned char *out, size_t size)
+{
+    if (offset > import->size || size > import->size - offset) return -1;
+    if (import->sector_size == ISO_SECTOR)
+        return fseek(import->image, (long)(import->start + offset), SEEK_SET) == 0 &&
+               fread(out, 1, size, import->image) == size ? 0 : -1;
+    while (size) {
+        size_t within = (size_t)(offset % ISO_SECTOR);
+        uint64_t raw = import->start + offset / ISO_SECTOR * 2352 + 16 + within;
+        size_t count = ISO_SECTOR - within;
+        if (count > size) count = size;
+        if (fseek(import->image, (long)raw, SEEK_SET) != 0 ||
+            fread(out, 1, count, import->image) != count) return -1;
+        offset += count;
+        size -= count;
+        out += count;
+    }
+    return 0;
+}
+
+static int iso_import_name(const unsigned char *raw, size_t len, char name[256])
+{
+    size_t n = iso_name_length(raw, len), i;
+    const char *reserved[] = {"CON", "PRN", "AUX", "NUL", "COM", "LPT"};
+    if (!n || raw[0] == '.' || raw[n - 1] == ' ' || raw[n - 1] == '.') return -1;
+    for (i = 0; i < n; i++)
+        if (raw[i] < 32 || raw[i] > 126 || strchr("/\\:*?\"<>|", raw[i])) return -1;
+    memcpy(name, raw, n);
+    name[n] = 0;
+    n = strcspn(name, ". ");
+    for (i = 0; i < sizeof reserved / sizeof reserved[0]; i++) {
+        if (strncasecmp(name, reserved[i], 3) != 0) continue;
+        if (i < 4 ? n == 3 : n == 4 && name[3] >= '0' && name[3] <= '9') return -1;
+    }
+    return 0;
+}
+
+static int iso_import_file(iso_import *import, uint64_t offset, uint32_t size, const char *path)
+{
+    unsigned char buf[32768];
+    FILE *output;
+    int fd, ok = 1;
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL
+#ifdef _WIN32
+              | O_BINARY
+#endif
+              , 0600);
+    if (fd < 0) return -1;
+    output = fdopen(fd, "wb");
+    if (!output) { close(fd); return -1; }
+    while (size) {
+        size_t n = size < sizeof buf ? size : sizeof buf;
+        if (iso_import_read(import, offset, buf, n) != 0 || fwrite(buf, 1, n, output) != n) { ok = 0; break; }
+        size -= (uint32_t)n;
+        offset += n;
+    }
+    if (fclose(output) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
+static int iso_import_dir(iso_import *import, const unsigned char *record, const char *dir, int depth)
+{
+    unsigned char sector[ISO_SECTOR];
+    uint64_t offset = (uint64_t)rd32(record + 2) * ISO_SECTOR;
+    uint32_t remaining = rd32(record + 10);
+    if (depth > 16 || !remaining || remaining % ISO_SECTOR) return -1;
+    while (remaining) {
+        size_t pos = 0;
+        if (ISO_SECTOR > import->remaining ||
+            iso_import_read(import, offset, sector, sizeof sector) != 0) return -1;
+        offset += ISO_SECTOR;
+        remaining -= ISO_SECTOR;
+        import->remaining -= ISO_SECTOR;
+        while (pos < sizeof sector && sector[pos]) {
+            const unsigned char *entry = sector + pos;
+            unsigned length = *entry, name_length;
+            uint64_t start;
+            uint32_t size;
+            char name[256], path[1024];
+            int n;
+            if (length < 34 || length > sizeof sector - pos) return -1;
+            pos += length;
+            name_length = entry[32];
+            if (!name_length || name_length + 33 > length) return -1;
+            if (name_length == 1 && entry[33] <= 1) continue; /* current and parent directory */
+            if (entry[1] || entry[26] || entry[27] || (entry[25] & 0x80) ||
+                iso_import_name(entry + 33, name_length, name) != 0) return -1;
+            n = snprintf(path, sizeof path, "%s/%s", dir, name);
+            if (n < 0 || (size_t)n >= sizeof path) return -1;
+            start = (uint64_t)rd32(entry + 2) * ISO_SECTOR;
+            size = rd32(entry + 10);
+            /* Some retail entries use a sentinel LBA for empty files. */
+            if (size && (start > import->size || size > import->size - start)) return -1;
+            if (entry[25] & 2) {
+                if (mkdir(path, 0700) != 0 || iso_import_dir(import, entry, path, depth + 1) != 0) return -1;
+            } else {
+                if (size > import->remaining || iso_import_file(import, start, size, path) != 0) return -1;
+                import->remaining -= size;
+            }
+        }
+    }
+    return 0;
+}
+
+int dp_extract_iso_track(const char *image, long first_sector, long sectors,
+                         int sector_size, const char *empty_directory)
+{
+    unsigned char pvd[ISO_SECTOR];
+    iso_import import = {0};
+    long image_size;
+    int rc = -1;
+
+    if ((sector_size != ISO_SECTOR && sector_size != 2352) || first_sector < 0 || sectors < 0)
+        return -1;
+    import.image = fopen(image, "rb");
+    if (!import.image) return -1;
+    if (fseek(import.image, 0, SEEK_END) != 0 || (image_size = ftell(import.image)) <= 0) goto done;
+    if (first_sector > image_size / sector_size) goto done;
+    import.start = (uint64_t)first_sector * (uint64_t)sector_size;
+    import.sector_size = sector_size;
+    if (!sectors) sectors = image_size / sector_size - first_sector;
+    if (sectors > image_size / sector_size - first_sector) goto done;
+    import.size = (uint64_t)sectors * ISO_SECTOR;
+    import.remaining = import.size;
+    if (iso_import_read(&import, 16 * ISO_SECTOR, pvd, sizeof pvd) == 0 && iso_primary(pvd) &&
+        pvd[128] == 0 && pvd[129] == 8 && pvd[156] >= 34 && pvd[157] == 0 && (pvd[181] & 2))
+        rc = iso_import_dir(&import, pvd + 156, empty_directory, 0);
+done:
+    fclose(import.image);
+    return rc;
+}
+
+int dp_extract_iso(const char *iso_path, const char *empty_directory)
+{
+    return dp_extract_iso_track(iso_path, 0, 0, ISO_SECTOR, empty_directory);
 }
 
 /* ---- public API ---------------------------------------------------------- */

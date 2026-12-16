@@ -2,6 +2,7 @@
  * Usage: test_mercs_paths MERCS_GAME MW2_GAME GBL_GAME EMPTY_TEST_DIRECTORY */
 #include "portcfg.h"
 #include "datapath.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,12 +30,97 @@ static void write_overlay(const char *path, const char *mode, const char *text)
     if (f) { check(fputs(text, f) != EOF, "overlay write"); check(fclose(f) == 0, "overlay close"); }
 }
 
+static size_t iso_record(unsigned char *p, uint32_t lba, uint32_t size,
+                         int directory, const char *name, size_t length)
+{
+    size_t record_length = 33 + length + (length % 2 == 0);
+    unsigned int i;
+    p[0] = (unsigned char)record_length;
+    for (i = 0; i < 4; i++) {
+        p[2 + i] = p[9 - i] = (unsigned char)(lba >> (i * 8));
+        p[10 + i] = p[17 - i] = (unsigned char)(size >> (i * 8));
+    }
+    p[25] = directory ? 2 : 0;
+    p[28] = p[31] = 1;
+    p[32] = (unsigned char)length;
+    memcpy(p + 33, name, length);
+    return record_length;
+}
+
+static void check_iso_extraction(const char *test_root)
+{
+    enum { sector = 2048, root_sector = 18, file_sector = 19 };
+    unsigned char image[20 * sector] = {0}, *pvd = image + 16 * sector;
+    unsigned char *record = image + root_sector * sector;
+    char iso[2048], dest[2048], path[2080];
+    FILE *file;
+    int wrote;
+
+    memcpy(pvd, "\1CD001\1", 7);
+    pvd[129] = pvd[130] = 8;
+    iso_record(pvd + 156, root_sector, sector, 1, "\0", 1);
+    record += iso_record(record, root_sector, sector, 1, "\0", 1);
+    record += iso_record(record, root_sector, sector, 1, "\1", 1);
+    record += iso_record(record, UINT32_C(0xfffffff0), 0, 0, "EMPTY.;1", 8);
+    iso_record(record, file_sector, 5, 0, "HELLO.TXT;1", 11);
+    memcpy(image + file_sector * sector, "hello", 5);
+    snprintf(iso, sizeof iso, "%s/test.iso", test_root);
+    snprintf(dest, sizeof dest, "%s/iso-extract", test_root);
+    file = fopen(iso, "wb");
+    if (!file) { check(0, "ISO fixture opens"); return; }
+    wrote = fwrite(image, sizeof image, 1, file) == 1;
+    if (fclose(file) != 0 || !wrote || mkdir(dest, 0755) != 0) {
+        check(0, "ISO extraction fixture created"); return;
+    }
+    check(dp_extract_iso(iso, dest) == 0, "ISO with a retail-style zero-byte sentinel extracts");
+    snprintf(path, sizeof path, "%s/HELLO.TXT", dest);
+    check(is_text(path, "hello"), "ISO file contents and normalized name");
+    snprintf(path, sizeof path, "%s/EMPTY", dest);
+    check(is_text(path, ""), "ISO zero-byte file is present");
+    check(dp_extract_iso(iso, dest) != 0, "ISO extraction does not overwrite existing files");
+
+    {
+        unsigned char raw[2352] = {0};
+        char bin[2048];
+        size_t i;
+        snprintf(bin, sizeof bin, "%s/test.bin", test_root);
+        snprintf(dest, sizeof dest, "%s/bin-extract", test_root);
+        file = fopen(bin, "wb");
+        if (!file) { check(0, "raw track fixture opens"); return; }
+        wrote = fwrite(raw, sizeof raw, 1, file) == 1; /* data track starts at sector 1 */
+        for (i = 0; wrote && i < sizeof image / sector; i++) {
+            memcpy(raw + 16, image + i * sector, sector);
+            wrote = fwrite(raw, sizeof raw, 1, file) == 1;
+        }
+        if (fclose(file) != 0 || !wrote || mkdir(dest, 0755) != 0) {
+            check(0, "raw track fixture created"); return;
+        }
+        check(dp_extract_iso_track(bin, 1, sizeof image / sector, sizeof raw, dest) == 0,
+              "raw MODE1 data track extracts at a nonzero offset");
+        snprintf(path, sizeof path, "%s/HELLO.TXT", dest);
+        check(is_text(path, "hello"), "raw sector framing is absent from extracted files");
+    }
+
+    memcpy(record + 33, "../EVIL.TXT", 11);
+    file = fopen(iso, "wb");
+    if (!file) { check(0, "invalid ISO fixture opens"); return; }
+    wrote = fwrite(image, sizeof image, 1, file) == 1;
+    snprintf(dest, sizeof dest, "%s/iso-invalid", test_root);
+    if (fclose(file) != 0 || !wrote || mkdir(dest, 0755) != 0) {
+        check(0, "invalid ISO extraction fixture created"); return;
+    }
+    check(dp_extract_iso(iso, dest) != 0, "ISO traversal entry rejected");
+    snprintf(path, sizeof path, "%s/EVIL.TXT", test_root);
+    check(access(path, F_OK) != 0, "ISO traversal cannot write outside destination");
+}
+
 int main(int argc, char **argv)
 {
     char install[2048], cd[2048], source[2048], target[2048], cfg[2048];
     portcfg c;
     FILE *f;
     if (argc != 5) return 2;
+    check_iso_extraction(argv[4]);
     check(portcfg_is_game_dir(argv[1]), "Mercenaries product/data accepted");
     check(!portcfg_is_game_dir(argv[2]), "original MW2 folder refused");
     check(!portcfg_is_game_dir(argv[3]), "GBL folder refused");

@@ -32,6 +32,13 @@ int   dp_set_write_root(const char *dir);
  * as the root (e.g. "MERCS"). Returns 0 on success. */
 int   dp_add_iso_root(const char *iso_path, const char *subdir);
 
+/* Copy the primary tree of an ISO 9660 data image into a private, empty
+ * directory supplied by the caller. On failure the caller removes the tree. */
+int   dp_extract_iso(const char *iso_path, const char *empty_directory);
+/* The same extraction for a MODE1 data track within a mixed-mode image. */
+int   dp_extract_iso_track(const char *image, long first_sector, long sectors,
+                           int sector_size, const char *empty_directory);
+
 /* Adds roots from the environment, in this order:
  *   MERCS_INSTALL_DIR   writable install overlay
  *   MERCS_CD_DIR        folder holding a copy of the disc

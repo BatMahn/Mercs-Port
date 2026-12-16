@@ -9,7 +9,28 @@ The layout below uses **`Mercs-game`** as the folder name. Keep it separate from
 `Mercs-Port`, which contains the source code. An existing working `Mercs-game`
 folder can be reused when updating the port.
 
-## 1. Copy the retail CD
+## First launch
+
+If Mercs cannot find a remembered game folder or a valid `Mercs-game` nearby,
+it opens the setup dialog.
+
+- **Choose Game Folder** opens an existing game folder. Select the outer folder
+  containing `cd/`, or its parent if the game folder is named `Mercs-game`.
+- **Import Disc Image** accepts a BIN/CUE set or a data ISO from the retail or
+  dedicated 3dfx Mercenaries disc. For BIN/CUE, select the .cue and keep the BIN
+  files it references in their original relative locations. Choose or create a
+  writable game folder. If the cue contains audio tracks, choose **Rip Music**
+  to save numbered WAV files under `music/`, or **Skip Music** to go straight to the
+  game after the data import. An existing `music/` folder is kept. A data ISO
+  supplies the game files. See [CD soundtrack](#4-add-the-cd-soundtrack) for its
+  separate audio tracks.
+
+The importer checks the disc before placing it in `cd/`. If the destination
+already has `cd/`, choose a different folder or open the existing game folder.
+The port remembers the chosen game folder. Linux setup uses an XDG portal,
+Zenity, or KDialog for file selection.
+
+## 1. Copy the retail CD manually
 
 Create `Mercs-game/cd/` and copy the **entire contents of the original retail
 Mercenaries CD** into it, preserving the folders and filenames. Copy the disc's
@@ -175,7 +196,7 @@ contains the CD files but not the audio tracks.
 
 ## 5. If your copy is a BIN/CUE image
 
-The included `cdrip` tool can split a mixed-mode BIN/CUE rip into a data ISO and
+For manual extraction, the included `cdrip` tool can split a mixed-mode BIN/CUE rip into a data ISO and
 numbered WAV files. Keep the CUE and the BIN files it references together. From
 the source directory, build the tool and use a fresh output directory:
 
@@ -188,31 +209,21 @@ The parent of the output directory must already exist. The tool creates:
 
 | Output | Next step |
 | --- | --- |
-| `Mercs-rip/mw2cd.iso` | Mount or extract it, then copy its **contents** into `Mercs-game/cd/`. The tool retains this older output filename. |
+| `Mercs-rip/mw2cd.iso` | Choose it with **Import Disc Image** on first launch, or extract its contents into `Mercs-game/cd/`. |
 | `Mercs-rip/music/Track02.wav` through `Track22.wav` | Copy these files into `Mercs-game/music/`. |
 
-The normal Mercs launcher uses the **extracted `cd/` directory**. Selecting an
-ISO or BIN/CUE file directly, or merely placing it in `cd/`, does not prepare a
-game folder. If you already have extracted CD files and numbered music rips,
-use those directly and skip this step.
-
-## 6. Launch and choose the folder
+## 6. Launch the port
 
 On macOS, build with `make app` and open **Mercenaries.app** in Finder. See
 [BUILDING.md](BUILDING.md) for other platforms and build dependencies.
 
 The app reuses a remembered valid folder or looks for `Mercs-game` beside the
-application, one level above it, or in your home folder. Otherwise it opens the
-system folder chooser. Select the **outer `Mercs-game` folder** containing
-`cd/`, or select its parent when that parent contains a child named `Mercs-game`.
-The location is remembered. A directly selected game folder can have another
-name; `Mercs-game` is the convention used for automatic discovery.
+application, one level above it, or in your home folder. A manually selected
+game folder can have any name. On macOS, if a temporary app location prevents
+nearby folder discovery, choose the folder in setup or move the app with Finder.
 
 Normal play enters the original intro, registration and assignment menus.
-No mission name or game-path argument is required. On Linux, the folder chooser
-uses `zenity` or `kdialog`; placing the game folder at a discovery location also
-avoids needing a chooser. On macOS, if a temporary app location prevents nearby
-folder discovery, choose the game folder explicitly or move the app with Finder.
+A terminal launch can also pass the game folder as its first argument.
 
 ## Saves and settings
 

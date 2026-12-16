@@ -88,15 +88,15 @@ shelltool: tools/shelltool.c src/shelldb.c src/smk.c src/shelldb.h src/smk.h
 prjtool: tools/prjtool.c src/prj.c
 	$(CC) $(CFLAGS) -Isrc $^ -o $@
 
-cdrip: tools/cdrip.c
-	$(CC) $(CFLAGS) $^ -o $@
+cdrip: tools/cdrip.c src/cdrip.c src/cdrip.h
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@
 
 HDRS = $(wildcard src/*.h tools/*.h)
 RB_SRC = src/rb_gpu.c src/rb_shaders.c
 RENDER_SRC = $(RB_SRC) src/hud.c src/mercshud.c src/mercsfiregroups.c src/mercscockpit.c src/mercsoptions.c src/mercsparticles.c src/shp.c src/glr.c src/mercsground.c src/skygnd.c src/anim.c src/mek.c src/mtbl.c src/msim.c src/mercsresult.c src/fx.c src/combat.c src/mercsreturn.c src/mercsmissionreturn.c src/mercsexchange.c src/mercsbridge.c src/mercssalvage_file.c src/mercsscene.c src/ai.c src/mech3d.c src/render.c src/tex.c src/wtb.c src/bwd.c src/bwdplace.c src/prj.c src/datapath.c
 
 # Mercenaries starts in its native folder-picker / registration / contract shell.
-MERCS_SRC = tools/mercs.c tools/mercsshell.c src/mercsart.c src/mercsviewport.c src/mercsshell_audio.c src/mercstext.c src/mercspicker.c src/mercslock.c src/mercsshell_data.c src/mercscareer.c \
+MERCS_SRC = tools/mercs.c tools/mercsshell.c src/mercsart.c src/mercsviewport.c src/mercsshell_audio.c src/mercstext.c src/mercspicker.c src/cdrip.c src/mercslock.c src/mercsshell_data.c src/mercscareer.c \
             src/mercsdebrief.c src/mercssave.c src/mercssave_init.c src/mercsinterchange.c src/mercsmechlab.c src/mercssalvage.c src/mercsinstant.c src/mercscampaign.c src/mercsrmg.c src/mercsstore.c src/mercsrepair.c src/mercspanels.c src/mercsscores.c src/mercseconomy.c src/mercscontrols.c \
             src/mercsvideo.c src/vidfx.c src/smk.c src/shelldb.c src/ttext.c src/lance.c \
             src/sfx.c src/portcfg.c src/cdaudio.c $(RENDER_SRC) $(WINSRC)

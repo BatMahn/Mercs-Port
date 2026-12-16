@@ -317,7 +317,7 @@ static int SDLCALL mercs_app_main(int argc, char **argv)
         fprintf(stderr, "Choose a Mercs-game folder containing the original retail or 3dfx cd/MERCS data and PRODUCT.INI.\n"); return 1;
     }
     if (!resolved && game && gui) {
-        snprintf(err, sizeof err, "%s is not a Mercenaries game folder. Choose your Mercs-game folder in the next window.", game);
+        snprintf(err, sizeof err, "%s is not a Mercenaries game folder. Choose a game folder or import a disc image in the next window.", game);
         if (mercs_gui_error(err) != 0) return 1;
     }
     for (;;) {
@@ -325,8 +325,8 @@ static int SDLCALL mercs_app_main(int argc, char **argv)
             int picked = mercs_pick_game_folder(&cfg, exe_dir);
             if (!picked) return 0;   /* cancellation is a normal, side-effect-free exit */
             if (picked < 0) {
-                mercs_gui_error("The system folder chooser could not be opened. Place Mercs-game next to the application "
-                    "or in your home folder, then open the game again. On Linux, install zenity or kdialog to enable the folder chooser.");
+                mercs_gui_error("The system file dialog could not be opened. Place Mercs-game next to the application "
+                    "or in your home folder, then open the game again. On Linux, use a desktop file chooser such as an XDG portal, Zenity, or KDialog.");
                 return 1;
             }
         }

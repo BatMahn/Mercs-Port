@@ -7,7 +7,7 @@ folder").
 
 The program is `mercs`.
 
-## Status (2026-12-10, v1.2.47)
+## Status (2026-12-15, v1.2.48)
 A development release. The single-player game runs from the original menus through missions and back:
 
 - **Shell:** the original menus and career, from the arrival sequence and pilot registration to the Office, contracts
@@ -93,8 +93,9 @@ ripping the music, save locations and the common mistakes.
 
     ./mercs /path/to/Mercs-game      # the first time; afterwards just ./mercs
 
-On macOS, open Mercenaries.app. If no game folder is remembered or found nearby, the game asks for it with the system's
-folder picker and remembers it in the settings file:
+On macOS, open Mercenaries.app. If the app cannot find an existing game folder, first-launch setup lets you choose
+one or import a Mercenaries BIN/CUE or data ISO into a folder you choose. BIN/CUE setup can also rip the CD soundtrack.
+The port remembers the game folder in its settings file.
 
     Linux   ~/.config/mercsport/mercsport.cfg        macOS   ~/Library/Application Support/mercsport/mercsport.cfg
     Windows %APPDATA%\mercsport\mercsport.cfg
