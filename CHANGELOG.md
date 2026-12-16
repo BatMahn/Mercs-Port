@@ -1,5 +1,15 @@
 # Mercenaries development history
 
+## v1.2.48 — First-launch disc import — 2026-12-15
+
+- First-launch setup lets you choose an existing game folder or import a Mercenaries BIN/CUE or
+  data ISO into a folder you choose. Select the CUE for a BIN/CUE set. The port reads the data
+  track directly and stages the files before installing them in the destination's CD folder.
+- BIN/CUE imports offer to rip the CD soundtrack to numbered WAV files or skip music and launch.
+  The importer preserves existing CD and music folders and remembers the selected game folder.
+- Linux startup tests covered BIN/CUE with and without music, data ISO import, existing and
+  remembered folders, truncated images, and destination protection.
+
 ## v1.2.47 — DOS movement, rain and cockpit displays — 2026-12-10
 
 - DOS rain samples the scene at each streak’s starting pixel and uses the next shade in its palette ramp.
